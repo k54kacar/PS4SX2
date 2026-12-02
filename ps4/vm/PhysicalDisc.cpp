@@ -63,14 +63,31 @@ namespace PS4Disc
 		std::string error;
 		std::mutex mutex;
 		bool failed = false;
-		std::array<uint8_t, 2048> cache{};
-		uint32_t cache_start = 0, cache_count = 0;
+		// Play-time read cache: two chunks, least recently used one is replaced. One chunk is
+		// what the game is reading, the other is the read-ahead. Needs proper testing on the
+		// physical PS4 drive.
+		static constexpr uint32_t MaxChunk = 32;
+		struct CacheSlot
+		{
+			std::vector<uint8_t> data = std::vector<uint8_t>(MaxChunk * 2048);
+			uint32_t start = 0, count = 0;
+			uint64_t used = 0;
+		};
+		std::array<CacheSlot, 2> slots;
+		uint64_t use_clock = 0;
+		uint32_t chunk = 16;
+		bool multi_sector = true;
+		uint32_t multi_failures = 0, prefetch_failures = 0;
+		uint64_t chunk_reads = 0, cache_hits = 0, prefetches = 0;
 		~Impl()
 		{
 			if (fd >= 0)
 			{
-				ProbeLog("Physical disc: closing handle sectors_read=%llu read_retries=%llu failed=%d\n",
-					static_cast<unsigned long long>(sectors_read), static_cast<unsigned long long>(read_retries), failed);
+				ProbeLog("Physical disc: closing handle sectors_read=%llu read_retries=%llu failed=%d "
+						 "chunk=%u multi_sector=%d chunk_reads=%llu cache_hits=%llu prefetches=%llu\n",
+					static_cast<unsigned long long>(sectors_read), static_cast<unsigned long long>(read_retries), failed,
+					chunk, multi_sector, static_cast<unsigned long long>(chunk_reads),
+					static_cast<unsigned long long>(cache_hits), static_cast<unsigned long long>(prefetches));
 				close(fd);
 			}
 		}
@@ -189,7 +206,7 @@ namespace PS4Disc
 
 		bool Read(uint32_t sector, uint32_t count, uint8_t* data)
 		{
-			if (!count || count > 16 || sector >= info.sectors || count > info.sectors - sector)
+			if (!count || count > MaxChunk || sector >= info.sectors || count > info.sectors - sector)
 				return false;
 			// v0.95 identified Iron Man with 2 KiB reads, then timed out prefetching
 			// 32 KiB at LBA 16. Use the same single-sector transfer for probe and VM.
@@ -220,6 +237,79 @@ namespace PS4Disc
 			}
 			return true;
 		}
+
+		// (AI-assisted) Play-time reads: one READ(12) for the whole chunk instead of one command
+		// per 2 KiB sector. Detection keeps the single-sector path above (the Iron Man 32 KiB
+		// timeout at LBA 16 happened there). Any multi-sector failure falls back to that path for
+		// this chunk; two failures turn multi-sector reads off for the session. A media change or
+		// removal is never retried. Needs proper testing on the physical PS4 drive.
+		bool ReadChunk(uint32_t sector, uint32_t count, uint8_t* data)
+		{
+			if (count > 1 && multi_sector)
+			{
+				uint8_t cdb[12]{0xa8};
+				PutBE32(cdb + 2, sector);
+				PutBE32(cdb + 6, count);
+				if (Command(cdb, sizeof(cdb), data, count * 2048, true, 0, 5000))
+				{
+					sectors_read += count;
+					++chunk_reads;
+					if (chunk_reads <= 4 || chunk_reads % 512 == 0)
+						ProbeLog("Physical disc: chunk read OK LBA=%u count=%u chunk_reads=%llu\n", sector, count,
+							static_cast<unsigned long long>(chunk_reads));
+					return true;
+				}
+				if ((sense >> 16) == 6 || (sense & 0xffff00) == 0x023a00)
+					return false;
+				++multi_failures;
+				ProbeLog("Physical disc: chunk read failed LBA=%u count=%u failures=%u; single-sector fallback\n",
+					sector, count, multi_failures);
+				if (multi_failures >= 2)
+				{
+					multi_sector = false;
+					ProbeLog("Physical disc: multi-sector reads disabled for this disc\n");
+				}
+				if ((cam_status & 0x3f) == 0x0b && !Ready())
+					return false;
+			}
+			return Read(sector, count, data);
+		}
+
+		CacheSlot* Find(uint32_t sector)
+		{
+			for (CacheSlot& slot : slots)
+			{
+				if (slot.count && sector >= slot.start && sector - slot.start < slot.count)
+					return &slot;
+			}
+			return nullptr;
+		}
+
+		// Fills the least recently used slot with the chunk starting at sector. Caller holds mutex.
+		CacheSlot* Fill(uint32_t sector, bool prefetch, bool single = false)
+		{
+			CacheSlot& slot = slots[0].used <= slots[1].used ? slots[0] : slots[1];
+			slot.count = 0;
+			const uint32_t count = single ? 1u : std::min(chunk, info.sectors - sector);
+			if (!Ready() || !ReadChunk(sector, count, slot.data.data()))
+			{
+				if (prefetch)
+				{
+					++prefetch_failures;
+					ProbeLog("Physical disc: prefetch failed LBA=%u failures=%u\n", sector, prefetch_failures);
+					return nullptr;
+				}
+				failed = true; // Never return stale sectors or silently switch media after removal.
+				ProbeLog("Physical disc: read stopped at LBA=%u; leave the game and refresh Disc\n", sector);
+				return nullptr;
+			}
+			slot.start = sector;
+			slot.count = count;
+			slot.used = ++use_clock;
+			return &slot;
+		}
+
+		bool ReadAhead() const { return chunk > 1 && prefetch_failures < 3; }
 
 		bool Identify()
 		{
@@ -389,6 +479,16 @@ namespace PS4Disc
 			ProbeLog("Physical disc: probe failed: %s\n", error.c_str());
 			return {};
 		}
+		// (AI-assisted) Play-time chunk size. Markers in /data/PS4SX2/:
+		// vm-disc-single-sector = the old one-sector-per-command reads, no read-ahead;
+		// vm-disc-chunk-32 = 64 KiB chunks instead of the default 32 KiB.
+		auto& impl = *reader->m_impl;
+		if (access("/data/PS4SX2/vm-disc-single-sector", F_OK) == 0)
+			impl.chunk = 1;
+		else if (access("/data/PS4SX2/vm-disc-chunk-32", F_OK) == 0)
+			impl.chunk = 32;
+		ProbeLog("Physical disc: play reads chunk=%u sectors, read-ahead %s\n", impl.chunk,
+			impl.ReadAhead() ? "on" : "off");
 		error.clear();
 		return reader;
 	}
@@ -402,26 +502,50 @@ namespace PS4Disc
 			m_impl->failed = true;
 		return !m_impl->failed;
 	}
-	bool Reader::ReadSector(uint32_t sector, uint8_t* buffer)
+	bool Reader::ReadSector(uint32_t sector, uint8_t* buffer, bool single)
 	{
 		auto& r = *m_impl;
 		std::lock_guard<std::mutex> lock(r.mutex);
 		if (r.failed || sector >= r.info.sectors)
 			return false;
-		if (!r.cache_count || sector < r.cache_start || sector - r.cache_start >= r.cache_count)
-		{
-			r.cache_count = 0;
-			r.cache_start = sector;
-			constexpr uint32_t count = 1;
-			if (!r.Ready() || !r.Read(sector, count, r.cache.data()))
-			{
-				r.failed = true; // Never return stale sectors or silently switch media after removal.
-				ProbeLog("Physical disc: read stopped at LBA=%u; leave the game and refresh Disc\n", sector);
-				return false;
-			}
-			r.cache_count = count;
-		}
-		std::memcpy(buffer, r.cache.data() + (sector - r.cache_start) * 2048, 2048);
+		Impl::CacheSlot* slot = r.Find(sector);
+		if (slot)
+			++r.cache_hits;
+		else if (!(slot = r.Fill(sector, false, single)))
+			return false;
+		slot->used = ++r.use_clock;
+		std::memcpy(buffer, slot->data.data() + (sector - slot->start) * 2048, 2048);
 		return true;
+	}
+	bool Reader::TryReadCached(uint32_t sector, uint8_t* buffer, bool* want_prefetch)
+	{
+		auto& r = *m_impl;
+		std::unique_lock<std::mutex> lock(r.mutex, std::try_to_lock);
+		if (!lock.owns_lock() || r.failed || sector >= r.info.sectors)
+			return false;
+		Impl::CacheSlot* slot = r.Find(sector);
+		if (!slot)
+			return false;
+		++r.cache_hits;
+		slot->used = ++r.use_clock;
+		std::memcpy(buffer, slot->data.data() + (sector - slot->start) * 2048, 2048);
+		const uint32_t next = slot->start + slot->count;
+		*want_prefetch = r.ReadAhead() && next < r.info.sectors && !r.Find(next);
+		return true;
+	}
+	void Reader::PrefetchAfter(uint32_t sector)
+	{
+		auto& r = *m_impl;
+		std::lock_guard<std::mutex> lock(r.mutex);
+		if (r.failed || !r.ReadAhead())
+			return;
+		const Impl::CacheSlot* slot = r.Find(sector);
+		if (!slot)
+			return;
+		const uint32_t next = slot->start + slot->count;
+		if (next >= r.info.sectors || r.Find(next))
+			return;
+		if (r.Fill(next, true))
+			++r.prefetches;
 	}
 } // namespace PS4Disc

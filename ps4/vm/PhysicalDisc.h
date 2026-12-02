@@ -22,7 +22,15 @@ namespace PS4Disc
 		~Reader();
 		static std::unique_ptr<Reader> Open(std::string& error);
 		const Info& GetInfo() const;
-		bool ReadSector(uint32_t sector, uint8_t* buffer);
+		// single: read only this sector on a cache miss (boot preflight), not a whole chunk.
+		bool ReadSector(uint32_t sector, uint8_t* buffer, bool single = false);
+		// Copies a sector only if it is already in the read cache. Never touches the drive and
+		// never waits: returns false while another thread is reading. want_prefetch is set when
+		// the chunk after this sector is not cached yet.
+		bool TryReadCached(uint32_t sector, uint8_t* buffer, bool* want_prefetch);
+		// Reads the chunk that follows the cached chunk holding this sector, if it is not cached.
+		// A failed prefetch never marks the disc as failed; the game's own read reports errors.
+		void PrefetchAfter(uint32_t sector);
 		bool CheckMedia();
 
 	private:

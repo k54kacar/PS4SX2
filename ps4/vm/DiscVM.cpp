@@ -2,6 +2,7 @@
 #include "common/Error.h"
 #include "PhysicalDisc.h"
 #include "CDVD/CDVDcommon.h"
+#include "ps4/core/ThreadAffinityPS4.h"
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -22,6 +23,11 @@ namespace
 	bool s_running = false, s_stop = false, s_request = false, s_tray_open = false;
 	u32 s_sector = 0;
 	u64 s_generation = 0;
+	// (AI-assisted) Read-ahead: s_prefetch asks the worker to read the chunk after
+	// s_prefetch_sector when no game request is waiting. Game requests always go first.
+	bool s_prefetch = false, s_sequential = false, s_have_last = false;
+	u32 s_prefetch_sector = 0, s_last_sector = 0;
+	u64 s_served_from_cache = 0;
 	s32 s_result = -1;
 	std::array<u8, 2048> s_buffer{};
 	using Clock = std::chrono::steady_clock;
@@ -30,16 +36,29 @@ namespace
 	void* ReadWorker(void*)
 	{
 		pthread_setname_np(pthread_self(), "PS4 DVD reader");
+		// (AI-assisted) The reader was created by the EE thread and inherited its core (2).
+		// Core 1 is not pinned by any emulator thread. Needs proper testing on the console.
+		PS4ThreadAffinity::PinCurrentThread("DVD", 1);
 		ProbeLog("Physical disc: asynchronous reader started\n");
 		std::unique_lock<std::mutex> lock(s_lock);
 		for (;;)
 		{
-			s_wake.wait(lock, [] { return s_stop || s_request; });
+			s_wake.wait(lock, [] { return s_stop || s_request || s_prefetch; });
 			if (s_stop)
 				break;
+			if (!s_request)
+			{
+				const u32 after = s_prefetch_sector;
+				s_prefetch = false;
+				lock.unlock();
+				s_reader->PrefetchAfter(after);
+				lock.lock();
+				continue;
+			}
 			const u32 sector = s_sector;
 			const u64 generation = s_generation;
 			const auto requested_at = s_requested_at;
+			const bool sequential = s_sequential;
 			s_request = false;
 			lock.unlock();
 			if (generation <= 8)
@@ -58,7 +77,15 @@ namespace
 					s_buffer = buffer;
 				s_completed.notify_all();
 			}
+			// A miss inside a sequential stream: read the next chunk while the game uses this one.
+			if (success && sequential && !s_prefetch)
+			{
+				s_prefetch = true;
+				s_prefetch_sector = sector;
+			}
 		}
+		ProbeLog("Physical disc: reader stopped, sectors served from cache without a wait=%llu\n",
+			static_cast<unsigned long long>(s_served_from_cache));
 		return nullptr;
 	}
 
@@ -78,6 +105,9 @@ namespace
 		s_result = -1;
 		s_request = false;
 		s_generation = 0;
+		s_prefetch = s_sequential = s_have_last = false;
+		s_prefetch_sector = s_last_sector = 0;
+		s_served_from_cache = 0;
 	}
 	bool Open(std::string filename, Error* error)
 	{
@@ -97,7 +127,7 @@ namespace
 		// Fail opening the source if the VM cannot read the primary descriptor.
 		// Otherwise PCSX2 can continue into BIOS with an empty/Unknown Game identity.
 		std::array<u8, 2048> descriptor{};
-		if (!s_reader->ReadSector(16, descriptor.data()) || descriptor[0] != 1 ||
+		if (!s_reader->ReadSector(16, descriptor.data(), true) || descriptor[0] != 1 ||
 			std::memcmp(descriptor.data() + 1, "CD001\1", 6) != 0)
 		{
 			Error::SetString(error, "Physical DVD boot read failed at sector 16. Check the Physical disc log.");
@@ -105,7 +135,7 @@ namespace
 			s_reader.reset();
 			return false;
 		}
-		ProbeLog("Physical disc: boot preflight OK LBA=16, single-sector reads\n");
+		ProbeLog("Physical disc: boot preflight OK LBA=16 (single-sector read)\n");
 		s_stop = false;
 		s_tray_open = false;
 		pthread_attr_t attr;
@@ -141,7 +171,26 @@ namespace
 		s_request = false;
 		if (!s_reader || s_tray_open || mode != CDVD_MODE_2048 || sector >= s_reader->GetInfo().sectors)
 			return -1;
+		const bool sequential = s_have_last && sector == s_last_sector + 1;
+		s_last_sector = sector;
+		s_have_last = true;
+		// (AI-assisted) Cache hit: complete now, without waking the reader thread. The EE's next
+		// GetBuffer sees the data at once. Busy reader or miss: queue as before.
+		bool want_prefetch = false;
+		if (s_reader->TryReadCached(sector, s_buffer.data(), &want_prefetch))
+		{
+			s_result = 0;
+			++s_served_from_cache;
+			if (want_prefetch && !s_prefetch)
+			{
+				s_prefetch = true;
+				s_prefetch_sector = sector;
+				s_wake.notify_one();
+			}
+			return 0;
+		}
 		s_sector = sector;
+		s_sequential = sequential;
 		s_result = -2;
 		s_request = true;
 		s_requested_at = Clock::now();
@@ -154,8 +203,8 @@ namespace
 	s32 GetBuffer(u8* buffer)
 	{
 		std::unique_lock<std::mutex> lock(s_lock);
-		// (AI-assisted) The reader inherits the EE affinity. Sleep(0) in the core's
-		// polling loop is a no-op on PS4; release the CPU while optical I/O is pending.
+		// (AI-assisted) Sleep(0) in the core's polling loop is a no-op on PS4; release the
+		// CPU while optical I/O is pending. The reader now runs on its own core (see ReadWorker).
 		// This scheduling change needs proper testing with physical media.
 		if (s_result == -2)
 			s_completed.wait_for(lock, std::chrono::milliseconds(1), [] { return s_result != -2; });

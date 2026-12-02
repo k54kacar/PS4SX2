@@ -89,7 +89,9 @@ try {
   $entries = @(
     # (AI-assisted) Restore game SFO metadata with PAID 0x3800000000000011.
     @('APP_TYPE', 'Integer', '4', '1'), @('APP_VER', 'Utf8', '8', '01.00'),
-    @('ATTRIBUTE', 'Integer', '4', '0'), @('CATEGORY', 'Utf8', '4', 'gd'),
+    # ATTRIBUTE 65536 = 0x00010000, "7 CPU mode": the app may also use the seventh core.
+    # Needs proper testing on the console (check the ThreadAffinity log lines).
+    @('ATTRIBUTE', 'Integer', '4', '65536'), @('CATEGORY', 'Utf8', '4', 'gd'),
 
     @('CONTENT_ID', 'Utf8', '48', $contentId), @('DOWNLOAD_DATA_SIZE', 'Integer', '4', '0'),
     @('SYSTEM_VER', 'Integer', '4', '0'), @('TITLE', 'Utf8', '128', 'PS4SX2 Emu'),
