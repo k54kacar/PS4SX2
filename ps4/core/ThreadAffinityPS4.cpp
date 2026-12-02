@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -27,7 +28,34 @@ namespace PS4ThreadAffinity
 		return value != 0;
 	}
 
-	void PinCurrentThread(const char* role, int core)
+	// (AI-assisted) Marker vm-cores-one-module: GS on core 1, so EE (2), VU1 (3) and GS share
+	// one Jaguar module (cores 0-3) and its L2 cache; the EE/VU1 -> GS ring no longer crosses
+	// modules. The DVD reader moves to core 6 and helper threads to cores 0, 4 and 6.
+	// Needs proper testing on the console: the module may also get too full.
+	static bool OneModuleLayout()
+	{
+		static std::atomic<int> one_module{-1};
+		int value = one_module.load(std::memory_order_acquire);
+		if (value < 0)
+		{
+			value = access("/data/PS4SX2/vm-cores-one-module", F_OK) == 0 ? 1 : 0;
+			one_module.store(value, std::memory_order_release);
+		}
+		return value != 0;
+	}
+
+	static int LayoutCore(const char* role, int core)
+	{
+		if (!OneModuleLayout())
+			return core;
+		if (std::strcmp(role, "GS") == 0)
+			return 1;
+		if (std::strcmp(role, "DVD") == 0)
+			return 6;
+		return core;
+	}
+
+	void PinCurrentThread(const char* role, int requested_core)
 	{
 		if (!IsEnabled())
 		{
@@ -36,6 +64,7 @@ namespace PS4ThreadAffinity
 			return;
 		}
 
+		const int core = LayoutCore(role, requested_core);
 		const unsigned long long mask = 1ULL << core;
 		const int result = scePthreadSetaffinity(scePthreadSelf(), mask);
 		// (AI-assisted) Core placement needs proper testing across base/Pro consoles.
@@ -54,8 +83,12 @@ namespace PS4ThreadAffinity
 
 		// (AI-assisted) Needs proper testing on the console: whether new threads inherit the
 		// mask is checked by LogCurrentThreadAffinity in the logger thread.
-		constexpr unsigned long long with_seventh = (1ULL << 0) | (1ULL << 1) | (1ULL << 6);
-		constexpr unsigned long long without_seventh = (1ULL << 0) | (1ULL << 1);
+		const bool one_module = OneModuleLayout();
+		const unsigned long long with_seventh = one_module ?
+			((1ULL << 0) | (1ULL << 4) | (1ULL << 6)) : ((1ULL << 0) | (1ULL << 1) | (1ULL << 6));
+		const unsigned long long without_seventh = one_module ?
+			((1ULL << 0) | (1ULL << 4)) : ((1ULL << 0) | (1ULL << 1));
+		std::printf("PS4 thread affinity: layout=%s\n", one_module ? "one-module (GS core 1, DVD core 6)" : "default");
 		unsigned long long mask = with_seventh;
 		int result = scePthreadSetaffinity(scePthreadSelf(), mask);
 		if (result != 0)

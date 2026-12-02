@@ -13,7 +13,8 @@ namespace PS4ThreadAffinity
 	// Call it on the main thread before any other thread exists: threads it creates
 	// later (logger, telemetry, Vulkan driver, menu) start with this mask; emulator
 	// workers still pin themselves to their own core. Same disable marker as above;
-	// /data/PS4SX2/vm-no-helper-cores turns off only this one.
+	// /data/PS4SX2/vm-no-helper-cores turns off only this one. With the marker
+	// vm-cores-one-module the helpers use cores 0, 4 and 6 and GS moves to core 1.
 	void ConfineCurrentThreadToHelperCores(const char* role);
 
 	// Logs the calling thread's current core mask, to check that the mask was inherited.
