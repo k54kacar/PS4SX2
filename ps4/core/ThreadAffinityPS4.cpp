@@ -11,6 +11,7 @@
 // verified by DolphinPS4 until the SDK declaration is corrected.
 extern "C" void* scePthreadSelf();
 extern "C" int scePthreadSetaffinity(void* thread, unsigned long long mask);
+extern "C" int scePthreadGetaffinity(void* thread, unsigned long long* mask);
 
 namespace PS4ThreadAffinity
 {
@@ -39,6 +40,39 @@ namespace PS4ThreadAffinity
 		const int result = scePthreadSetaffinity(scePthreadSelf(), mask);
 		// (AI-assisted) Core placement needs proper testing across base/Pro consoles.
 		std::printf("PS4 thread affinity: %s core=%d mask=0x%llx sce_result=0x%x\n", role, core, mask, result);
+		std::fflush(stdout);
+	}
+
+	void ConfineCurrentThreadToHelperCores(const char* role)
+	{
+		if (!IsEnabled() || access("/data/PS4SX2/vm-no-helper-cores", F_OK) == 0)
+		{
+			std::printf("PS4 thread affinity: %s helper cores off (marker)\n", role);
+			std::fflush(stdout);
+			return;
+		}
+
+		// (AI-assisted) Needs proper testing on the console: whether new threads inherit the
+		// mask is checked by LogCurrentThreadAffinity in the logger thread.
+		constexpr unsigned long long with_seventh = (1ULL << 0) | (1ULL << 1) | (1ULL << 6);
+		constexpr unsigned long long without_seventh = (1ULL << 0) | (1ULL << 1);
+		unsigned long long mask = with_seventh;
+		int result = scePthreadSetaffinity(scePthreadSelf(), mask);
+		if (result != 0)
+		{
+			std::printf("PS4 thread affinity: %s helper mask=0x%llx refused sce_result=0x%x\n", role, mask, result);
+			mask = without_seventh;
+			result = scePthreadSetaffinity(scePthreadSelf(), mask);
+		}
+		std::printf("PS4 thread affinity: %s helper cores mask=0x%llx sce_result=0x%x\n", role, mask, result);
+		std::fflush(stdout);
+	}
+
+	void LogCurrentThreadAffinity(const char* role)
+	{
+		unsigned long long mask = 0;
+		const int result = scePthreadGetaffinity(scePthreadSelf(), &mask);
+		std::printf("PS4 thread affinity check: %s mask=0x%llx sce_result=0x%x\n", role, mask, result);
 		std::fflush(stdout);
 	}
 } // namespace PS4ThreadAffinity

@@ -2,6 +2,7 @@
 // (AI-assisted) Keep storage and kernel-log waits off emulation threads.
 #include "ProbeLoggerPS4.h"
 #include "TelemetryPS4.h"
+#include "ThreadAffinityPS4.h"
 #include "common/Timer.h"
 
 #include <algorithm>
@@ -112,6 +113,9 @@ namespace
 
 	void* Run(void*)
 	{
+		// (AI-assisted) First thread created after the main thread set the helper-core mask:
+		// shows whether new threads inherit it (expect 0x43 or 0x3).
+		PS4ThreadAffinity::LogCurrentThreadAffinity("ProbeLogger");
 		Entry entry;
 		for (;;)
 		{

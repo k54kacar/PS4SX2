@@ -969,6 +969,9 @@ int main()
 			}
 		}
 	}
+	// (AI-assisted) Before the first pthread_create: the logger, telemetry, Vulkan driver and
+	// menu threads then stay off the EE/VU1/GS/audio cores. Workers pin themselves later.
+	PS4ThreadAffinity::ConfineCurrentThreadToHelperCores("main");
 	s_log = open("/data/PS4SX2/logs/PCSX2-vm-boot.log", log_flags, 0666);
 	s_verbose_diag = access("/data/PS4SX2/vm-verbose-log", F_OK) == 0;
 	const bool synchronous_log = access("/data/PS4SX2/vm-sync-log", F_OK) == 0 || s_verbose_diag;
@@ -1007,7 +1010,7 @@ int main()
 	s_host_poll_gate = HostPollGate(host_poll_calls, host_poll_cycles);
 	ProbeLog("Host clock gate: max_calls=%u cycle_interval=%u input_interval_ms=10 legacy_marker=%d\n",
 		host_poll_calls, host_poll_cycles, legacy_host_poll);
-	ProbeLog("Launch profile: PAID=0x3800000000000011 APP_TYPE=1 ATTRIBUTE=0 CATEGORY=gd\n");
+	ProbeLog("Launch profile: PAID=0x3800000000000011 APP_TYPE=1 ATTRIBUTE=0x10000 CATEGORY=gd\n");
 	ProbeLog("Vulkan preflight: SystemService=%#x VideoOut=%#x\n", system_service_result, video_out_result);
 	{
 		MemorySettingsInterface folder_settings;
