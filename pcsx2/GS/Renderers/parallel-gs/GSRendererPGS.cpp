@@ -40,8 +40,219 @@ namespace Vulkan
 // GS.cpp: shows a paraLLEl-GS image through GSDeviceVK (VK_NULL_HANDLE = menu/overlay only).
 void GSPGSPresentImage(VkImage image, u32 width, u32 height, VkFormat format, float aspect);
 
+#include <mutex>
+#include <unordered_set>
+#include <unistd.h>
+
 namespace
 {
+	// (AI-assisted) Phoenix's PS4 Vulkan driver (RADV on its own GNM layer) cannot handle a queue submission
+	// without command buffers that waits on a semaphore: RADV then needs DRM sync_file export, which the
+	// PS4 layer does not have (ENOSYS), and the device is lost. paraLLEl-GS does exactly that (an empty
+	// submission that signals its timeline, picking up Granite's pending waits). Granite and GSDeviceVK
+	// also share one queue, so a wait on a timeline semaphore always refers to work submitted earlier to
+	// that same queue. This hook, on Granite's own function table:
+	// - drops waits on timeline semaphores and puts a pre-recorded command buffer with a full memory
+	//   barrier (all commands -> all commands) first in that submission instead; on a single queue that
+	//   orders the same work, and the PS4 layer would otherwise block the CPU until the GPU is done;
+	// - puts the same command buffer into any other submission that has no command buffers but has
+	//   semaphores or the fence, so RADV never takes the empty path.
+	// Marker vm-pgs-keep-waits keeps the waits (only empty submissions get the command buffer).
+	// Needs proper testing on the console.
+	struct PS4SubmitHook
+	{
+		PFN_vkQueueSubmit2 real_submit2 = nullptr;
+		PFN_vkCreateSemaphore real_create_semaphore = nullptr;
+		PFN_vkDestroySemaphore real_destroy_semaphore = nullptr;
+		VkCommandBuffer barrier_cmd = VK_NULL_HANDLE;
+		bool keep_waits = false;
+
+		std::mutex lock;
+		std::unordered_set<VkSemaphore> timelines;
+		u64 submits = 0;
+		u64 injected = 0;
+		u64 dropped_waits = 0;
+		u32 failures = 0;
+	};
+	PS4SubmitHook s_submit_hook;
+
+	VKAPI_ATTR VkResult VKAPI_CALL PS4CreateSemaphore(
+		VkDevice device, const VkSemaphoreCreateInfo* info, const VkAllocationCallbacks* alloc, VkSemaphore* semaphore)
+	{
+		const VkResult res = s_submit_hook.real_create_semaphore(device, info, alloc, semaphore);
+		if (res != VK_SUCCESS)
+			return res;
+
+		for (const VkBaseInStructure* s = static_cast<const VkBaseInStructure*>(info->pNext); s; s = s->pNext)
+		{
+			if (s->sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO &&
+				reinterpret_cast<const VkSemaphoreTypeCreateInfo*>(s)->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE)
+			{
+				std::lock_guard<std::mutex> guard(s_submit_hook.lock);
+				s_submit_hook.timelines.insert(*semaphore);
+				break;
+			}
+		}
+		return res;
+	}
+
+	VKAPI_ATTR void VKAPI_CALL PS4DestroySemaphore(
+		VkDevice device, VkSemaphore semaphore, const VkAllocationCallbacks* alloc)
+	{
+		{
+			std::lock_guard<std::mutex> guard(s_submit_hook.lock);
+			s_submit_hook.timelines.erase(semaphore);
+		}
+		s_submit_hook.real_destroy_semaphore(device, semaphore, alloc);
+	}
+
+	VKAPI_ATTR VkResult VKAPI_CALL PS4QueueSubmit2(
+		VkQueue queue, uint32_t count, const VkSubmitInfo2* submits, VkFence fence)
+	{
+		PS4SubmitHook& hook = s_submit_hook;
+		std::vector<VkSubmitInfo2> infos(submits, submits + count);
+		if (infos.empty() && fence != VK_NULL_HANDLE)
+			infos.push_back({VK_STRUCTURE_TYPE_SUBMIT_INFO_2});
+
+		std::vector<std::vector<VkSemaphoreSubmitInfo>> waits(infos.size());
+		std::vector<std::vector<VkCommandBufferSubmitInfo>> cmds(infos.size());
+		u32 dropped = 0, injected = 0;
+
+		for (size_t i = 0; i < infos.size(); i++)
+		{
+			VkSubmitInfo2& info = infos[i];
+			bool need_barrier = false;
+
+			if (!hook.keep_waits && info.waitSemaphoreInfoCount)
+			{
+				std::lock_guard<std::mutex> guard(hook.lock);
+				for (u32 w = 0; w < info.waitSemaphoreInfoCount; w++)
+				{
+					const VkSemaphoreSubmitInfo& wait = info.pWaitSemaphoreInfos[w];
+					if (hook.timelines.count(wait.semaphore))
+					{
+						need_barrier = true;
+						dropped++;
+					}
+					else
+					{
+						waits[i].push_back(wait);
+					}
+				}
+				info.waitSemaphoreInfoCount = static_cast<u32>(waits[i].size());
+				info.pWaitSemaphoreInfos = waits[i].empty() ? nullptr : waits[i].data();
+			}
+
+			const bool last = (i + 1 == infos.size());
+			const bool empty_with_sync = info.commandBufferInfoCount == 0 &&
+				(info.waitSemaphoreInfoCount || info.signalSemaphoreInfoCount || (last && fence != VK_NULL_HANDLE));
+			if ((need_barrier || empty_with_sync) && hook.barrier_cmd != VK_NULL_HANDLE)
+			{
+				VkCommandBufferSubmitInfo barrier = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+				barrier.commandBuffer = hook.barrier_cmd;
+				cmds[i].push_back(barrier);
+				cmds[i].insert(cmds[i].end(), info.pCommandBufferInfos, info.pCommandBufferInfos + info.commandBufferInfoCount);
+				info.commandBufferInfoCount = static_cast<u32>(cmds[i].size());
+				info.pCommandBufferInfos = cmds[i].data();
+				injected++;
+			}
+		}
+
+		const VkResult res = hook.real_submit2(queue, static_cast<u32>(infos.size()), infos.data(), fence);
+
+		const u64 n = ++hook.submits;
+		hook.injected += injected;
+		hook.dropped_waits += dropped;
+		if (res != VK_SUCCESS || n <= 8 || (n % 3000) == 0)
+		{
+			u32 cb = 0, sw = 0, ss = 0;
+			for (const VkSubmitInfo2& info : infos)
+			{
+				cb += info.commandBufferInfoCount;
+				sw += info.waitSemaphoreInfoCount;
+				ss += info.signalSemaphoreInfoCount;
+			}
+			if (res != VK_SUCCESS && hook.failures++ >= 4)
+				return res;
+			Console.WriteLn("paraLLEl-GS: submit %llu: %zu batch(es), %u cmd, %u wait (%u dropped), %u signal, fence %d, "
+							"barrier added %u -> %d (totals: %llu barriers, %llu waits dropped)",
+				static_cast<unsigned long long>(n), infos.size(), cb, sw, dropped, ss, fence != VK_NULL_HANDLE ? 1 : 0,
+				injected, static_cast<int>(res), static_cast<unsigned long long>(hook.injected),
+				static_cast<unsigned long long>(hook.dropped_waits));
+		}
+		return res;
+	}
+
+	// Hooks Granite's device table (Context owns it; Device reads it through a pointer) and records the
+	// barrier command buffer once per VkDevice.
+	bool InstallPS4SubmitHook(Vulkan::Context& context)
+	{
+		VKPGSShare& share = GetVKPGSShare();
+		VolkDeviceTable& table = const_cast<VolkDeviceTable&>(context.get_device_table());
+		if (!table.vkQueueSubmit2 || !table.vkCreateSemaphore || !table.vkDestroySemaphore)
+		{
+			Console.Error("paraLLEl-GS: Granite's device table has no vkQueueSubmit2/vkCreateSemaphore");
+			return false;
+		}
+
+		if (share.barrier_cmd == VK_NULL_HANDLE)
+		{
+			VkCommandPoolCreateInfo pool_info = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+			pool_info.queueFamilyIndex = share.queue_family;
+			VkCommandPool pool = VK_NULL_HANDLE;
+			if (table.vkCreateCommandPool(share.device, &pool_info, nullptr, &pool) != VK_SUCCESS)
+			{
+				Console.Error("paraLLEl-GS: vkCreateCommandPool for the barrier failed");
+				return false;
+			}
+			share.barrier_pool = pool;
+
+			VkCommandBufferAllocateInfo alloc_info = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+			alloc_info.commandPool = pool;
+			alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+			alloc_info.commandBufferCount = 1;
+			VkCommandBuffer cmd = VK_NULL_HANDLE;
+			VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+			begin.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+			if (table.vkAllocateCommandBuffers(share.device, &alloc_info, &cmd) != VK_SUCCESS ||
+				table.vkBeginCommandBuffer(cmd, &begin) != VK_SUCCESS)
+			{
+				Console.Error("paraLLEl-GS: barrier command buffer allocation failed");
+				return false;
+			}
+			VkMemoryBarrier barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+			barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+			barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+			table.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+				1, &barrier, 0, nullptr, 0, nullptr);
+			if (table.vkEndCommandBuffer(cmd) != VK_SUCCESS)
+			{
+				Console.Error("paraLLEl-GS: barrier command buffer recording failed");
+				return false;
+			}
+			share.barrier_cmd = cmd;
+		}
+
+		PS4SubmitHook& hook = s_submit_hook;
+		{
+			std::lock_guard<std::mutex> guard(hook.lock);
+			hook.timelines.clear();
+		}
+		hook.real_submit2 = table.vkQueueSubmit2;
+		hook.real_create_semaphore = table.vkCreateSemaphore;
+		hook.real_destroy_semaphore = table.vkDestroySemaphore;
+		hook.barrier_cmd = share.barrier_cmd;
+		hook.keep_waits = (access("/data/PS4SX2/vm-pgs-keep-waits", F_OK) == 0);
+		hook.submits = hook.injected = hook.dropped_waits = 0;
+		hook.failures = 0;
+		table.vkQueueSubmit2 = PS4QueueSubmit2;
+		table.vkCreateSemaphore = PS4CreateSemaphore;
+		table.vkDestroySemaphore = PS4DestroySemaphore;
+		Console.WriteLn("paraLLEl-GS: submit hook installed (timeline waits %s)",
+			hook.keep_waits ? "kept (vm-pgs-keep-waits)" : "replaced by a barrier");
+		return true;
+	}
+
 	struct PS4InstanceFactory final : Vulkan::InstanceFactory
 	{
 		VkInstance create_instance(const VkInstanceCreateInfo *) override { return GetVKPGSShare().instance; }
@@ -320,6 +531,10 @@ bool GSRendererPGS::InitPS4()
 	Console.WriteLn("paraLLEl-GS: Granite context instance=%d device=%d, PCSX2 entry points restored=%d",
 		instance_ok, device_ok, restored);
 	if (!device_ok)
+		return false;
+
+	// Before Granite's Device exists, so all of its semaphores and submissions go through the hook.
+	if (!InstallPS4SubmitHook(*ps4_context))
 		return false;
 
 	ps4_device = Util::make_handle<Device>();

@@ -3775,7 +3775,11 @@ void GSDeviceVK::Destroy()
 
 	// (AI-assisted) The shared handles die with this device.
 	if (GetVKPGSShare().device == m_device)
+	{
+		if (GetVKPGSShare().barrier_pool != VK_NULL_HANDLE)
+			vkDestroyCommandPool(m_device, GetVKPGSShare().barrier_pool, nullptr);
 		GetVKPGSShare() = VKPGSShare();
+	}
 
 	if (m_device != VK_NULL_HANDLE)
 		vkDestroyDevice(m_device, nullptr);

@@ -38,6 +38,12 @@ struct VKPGSShare
 	VkPhysicalDeviceVulkan12Features vk12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
 	VkPhysicalDeviceVulkan13Features vk13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
 	VkDeviceCreateInfo device_info = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+
+	// Filled by GSRendererPGS: one pre-recorded command buffer with a full memory barrier, put into
+	// Granite submissions that would otherwise have no command buffers (see GSRendererPGS.cpp).
+	// GSDeviceVK destroys the pool before the device.
+	VkCommandPool barrier_pool = VK_NULL_HANDLE;
+	VkCommandBuffer barrier_cmd = VK_NULL_HANDLE;
 };
 
 VKPGSShare& GetVKPGSShare();
