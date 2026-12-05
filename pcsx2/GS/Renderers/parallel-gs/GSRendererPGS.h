@@ -55,6 +55,16 @@ private:
 
 	ParallelGS::PrivRegisterState *priv;
 	Vulkan::WSI wsi;
+#ifdef PCSX2_PS4
+	// (AI-assisted) PS4SX2: Granite on GSDeviceVK's instance/device/queue (VKPGSShare.h) instead of
+	// its own WSI. Declared before iface, so the GS interface is destroyed first.
+	bool InitPS4();
+	std::unique_ptr<Vulkan::InstanceFactory> ps4_instance_factory;
+	std::unique_ptr<Vulkan::DeviceFactory> ps4_device_factory;
+	Vulkan::ContextHandle ps4_context;
+	Vulkan::DeviceHandle ps4_device;
+#endif
+	Vulkan::Device &get_device();
 	ParallelGS::GSInterface iface;
 	WindowInfo window_info = {};
 	bool has_wsi_begin_frame = false;

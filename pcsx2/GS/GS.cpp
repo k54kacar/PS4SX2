@@ -98,7 +98,12 @@ static RenderAPI GetAPIForRenderer(GSRendererType renderer)
 
 #ifdef HAVE_PARALLEL_GS
 		case GSRendererType::ParallelGS:
+#ifdef PCSX2_PS4
+			// (AI-assisted) PS4SX2: Granite runs on GSDeviceVK's device (menu, overlay, VideoOut).
+			return RenderAPI::Vulkan;
+#else
 			return RenderAPI::Granite;
+#endif
 #endif
 
 #ifdef _WIN32
@@ -280,15 +285,22 @@ static bool OpenGSRenderer(GSRendererType renderer, u8* basemem)
 	if (renderer == GSRendererType::ParallelGS)
 	{
 		g_pgs_renderer = std::make_unique<GSRendererPGS>(basemem);
-		if (!g_pgs_renderer->Init())
+		if (g_pgs_renderer->Init())
 		{
-			Console.Error("paraLLEl-GS: Init() failed");
-			g_pgs_renderer.reset();
-			return false;
+			Console.WriteLn("paraLLEl-GS: renderer created");
+			g_perfmon.Reset();
+			return true;
 		}
-		Console.WriteLn("paraLLEl-GS: renderer created");
-		g_perfmon.Reset();
-		return true;
+		Console.Error("paraLLEl-GS: Init() failed");
+		g_pgs_renderer.reset();
+#ifdef PCSX2_PS4
+		// (AI-assisted) GSDeviceVK exists, so keep the menu and the game running on the normal renderer.
+		Console.Warning("paraLLEl-GS: falling back to the Vulkan hardware renderer");
+		renderer = GSRendererType::VK;
+		GSCurrentRenderer = renderer;
+#else
+		return false;
+#endif
 	}
 #endif
 	if (renderer == GSRendererType::Null)
@@ -675,8 +687,83 @@ void GSEndCapture()
 		g_gs_renderer->EndCapture();
 }
 
+#if defined(HAVE_PARALLEL_GS) && defined(PCSX2_PS4)
+// (AI-assisted) PS4SX2: GSRendererPGS hands each scanout image here; GSDeviceVK draws it together with
+// the menu and overlay, like GSRenderer::VSync. The image belongs to Granite on the same VkDevice and is
+// in SHADER_READ_ONLY_OPTIMAL; Granite keeps it alive for several frames. Needs proper testing.
+namespace
+{
+	struct PGSLastImage
+	{
+		VkImage image = VK_NULL_HANDLE;
+		u32 width = 0;
+		u32 height = 0;
+		VkFormat format = VK_FORMAT_UNDEFINED;
+		float aspect = 4.0f / 3.0f;
+	};
+	PGSLastImage s_pgs_last;
+} // namespace
+
+static void PGSPresentLast()
+{
+	if (!g_gs_device)
+		return;
+
+	Host::BeginPresentFrame();
+	const GSDevice::PresentResult res = g_gs_device->BeginPresent(false);
+	if (res != GSDevice::PresentResult::OK)
+	{
+		ImGuiManager::SkipFrame();
+		return;
+	}
+
+	if (s_pgs_last.image != VK_NULL_HANDLE && s_pgs_last.width && s_pgs_last.height)
+	{
+		std::unique_ptr<GSTextureVK> tex = GSTextureVK::Adopt(s_pgs_last.image, GSTexture::Usage::Texture,
+			GSTexture::Format::Color, static_cast<int>(s_pgs_last.width), static_cast<int>(s_pgs_last.height), 1,
+			s_pgs_last.format);
+		if (tex)
+		{
+			tex->OverrideImageLayout(GSTextureVK::Layout::ShaderReadOnly);
+
+			// Fit the game's aspect ratio into the window, centred.
+			const float ww = static_cast<float>(g_gs_device->GetWindowWidth());
+			const float wh = static_cast<float>(g_gs_device->GetWindowHeight());
+			const float aspect = s_pgs_last.aspect > 0.0f ? s_pgs_last.aspect : (4.0f / 3.0f);
+			float w = ww, h = wh;
+			if (ww / wh > aspect)
+				w = std::round(wh * aspect);
+			else
+				h = std::round(ww / aspect);
+			const float x = std::round((ww - w) * 0.5f);
+			const float y = std::round((wh - h) * 0.5f);
+			g_gs_device->PresentRect(tex.get(), GSVector4(0.0f, 0.0f, 1.0f, 1.0f), nullptr, GSVector4(x, y, x + w, y + h),
+				PresentShader::COPY, 0.0f, BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+		}
+	}
+
+	FullscreenUI::Render();
+	ImGuiManager::RenderOSD();
+	g_gs_device->EndPresent();
+	ImGuiManager::NewFrame();
+}
+
+void GSPGSPresentImage(VkImage image, u32 width, u32 height, VkFormat format, float aspect)
+{
+	s_pgs_last = {image, width, height, format, aspect};
+	PGSPresentLast();
+}
+#endif
+
 void GSPresentCurrentFrame()
 {
+#if defined(HAVE_PARALLEL_GS) && defined(PCSX2_PS4)
+	if (g_pgs_renderer)
+	{
+		PGSPresentLast();
+		return;
+	}
+#endif
 	g_gs_renderer->PresentCurrentFrame();
 }
 
@@ -703,7 +790,7 @@ void GSGameChanged()
 bool GSHasDisplayWindow()
 {
 #ifdef HAVE_PARALLEL_GS
-	if (g_pgs_renderer)
+	if (g_pgs_renderer && !g_gs_device)
 		return g_pgs_renderer->GetWindowInfo().type != WindowInfo::Type::Surfaceless;
 #endif
 	pxAssert(g_gs_device);
@@ -713,7 +800,7 @@ bool GSHasDisplayWindow()
 void GSResizeDisplayWindow(u32 width, u32 height, float scale)
 {
 #ifdef HAVE_PARALLEL_GS
-	if (g_pgs_renderer)
+	if (g_pgs_renderer && !g_gs_device)
 	{
 		g_pgs_renderer->ResizeWindow(width, height, scale);
 		return;
@@ -726,7 +813,7 @@ void GSResizeDisplayWindow(u32 width, u32 height, float scale)
 void GSUpdateDisplayWindow()
 {
 #ifdef HAVE_PARALLEL_GS
-	if (g_pgs_renderer)
+	if (g_pgs_renderer && !g_gs_device)
 	{
 		g_pgs_renderer->UpdateWindow();
 		return;
@@ -751,7 +838,7 @@ void GSSetVSyncMode(GSVSyncMode mode, bool allow_present_throttle)
 	Console.WriteLnFmt(Color_StrongCyan, "Setting vsync mode: {}{}", modes[static_cast<size_t>(mode)],
 		allow_present_throttle ? " (throttle allowed)" : "");
 #ifdef HAVE_PARALLEL_GS
-	if (g_pgs_renderer)
+	if (g_pgs_renderer && !g_gs_device)
 	{
 		g_pgs_renderer->SetVSyncMode(mode, allow_present_throttle);
 		return;

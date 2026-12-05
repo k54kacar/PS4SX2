@@ -642,8 +642,9 @@ static void* RunVM(void*)
 	// (AI-assisted) Let the backend choose the compiled renderer; on this PS4 build that is Vulkan.
 	settings->SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::VK));
 #ifdef PS4SX2_HAVE_PGS
-	// (AI-assisted) paraLLEl-GS, opt-in by marker. Experimental: the picture is not hooked up to VideoOut
-	// yet (step B3), so with the marker a game is expected to fail to start. Needs proper testing.
+	// (AI-assisted) paraLLEl-GS, opt-in by marker. Experimental: Granite runs on GSDeviceVK's device and
+	// its frames are shown through GSDeviceVK; if it cannot start, the Vulkan hardware renderer takes
+	// over. Needs proper testing on the console.
 	if (access("/data/PS4SX2/vm-renderer-pgs", F_OK) == 0)
 	{
 		settings->SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::ParallelGS));

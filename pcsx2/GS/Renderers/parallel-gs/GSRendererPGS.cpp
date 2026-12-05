@@ -26,9 +26,41 @@ extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(Vk
 VkSurfaceKHR CreateOrbisDisplaySurface(VkInstance instance, VkPhysicalDevice physical_device);
 #elif defined(PCSX2_PS4)
 // (AI-assisted) PS4SX2 (Phoenix fork): RADV is linked into the eboot as well (see VKLoader.cpp), but the
-// driver has no VK_KHR_swapchain or VK_KHR_display; frames go to VideoOut through ps4/core/VulkanVideoOut.
-// Showing paraLLEl-GS's frames there is step B3; until then Init() stops at the missing surface.
+// driver has no VK_KHR_swapchain or VK_KHR_display. Granite therefore runs on GSDeviceVK's own instance,
+// device and queue (VKPGSShare.h), and each scanout image is shown through GSDeviceVK (GS.cpp,
+// GSPGSPresentImage), together with the menu and overlay. Needs proper testing on the console.
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char* pName);
+#include "GS/Renderers/Vulkan/VKPGSShare.h"
+// PCSX2's loader (VKLoader.cpp): reloads its global entry points after Granite's volkLoadInstance.
+namespace Vulkan
+{
+	bool LoadVulkanInstanceFunctions(VkInstance instance);
+	bool LoadVulkanDeviceFunctions(VkDevice device);
+}
+// GS.cpp: shows a paraLLEl-GS image through GSDeviceVK (VK_NULL_HANDLE = menu/overlay only).
+void GSPGSPresentImage(VkImage image, u32 width, u32 height, VkFormat format, float aspect);
+
+namespace
+{
+	struct PS4InstanceFactory final : Vulkan::InstanceFactory
+	{
+		VkInstance create_instance(const VkInstanceCreateInfo *) override { return GetVKPGSShare().instance; }
+		const VkInstanceCreateInfo *get_existing_create_info() override { return &GetVKPGSShare().instance_info; }
+		bool factory_owns_created_instance() override { return true; }
+	};
+
+	struct PS4DeviceFactory final : Vulkan::DeviceFactory
+	{
+		VkDevice create_device(VkPhysicalDevice, const VkDeviceCreateInfo *) override { return GetVKPGSShare().device; }
+		const VkDeviceCreateInfo *get_existing_create_info() override { return &GetVKPGSShare().device_info; }
+		bool factory_owns_created_device() override { return true; }
+		VkQueue get_queue(uint32_t family_index, uint32_t index) override
+		{
+			const VKPGSShare &share = GetVKPGSShare();
+			return (family_index == share.queue_family && index == 0) ? share.queue : VK_NULL_HANDLE;
+		}
+	};
+}
 #endif
 
 #ifdef PCSX2_PS4
@@ -245,8 +277,64 @@ static ParsedSuperSampling parse_super_sampling_options(u8 super_sampling)
 	return parsed;
 }
 
+Vulkan::Device &GSRendererPGS::get_device()
+{
+#ifdef PCSX2_PS4
+	return *ps4_device;
+#else
+	return wsi.get_device();
+#endif
+}
+
+#ifdef PCSX2_PS4
+bool GSRendererPGS::InitPS4()
+{
+	const VKPGSShare &share = GetVKPGSShare();
+	if (!share.active || !share.device)
+	{
+		Console.Error("paraLLEl-GS: the Vulkan device was not created for paraLLEl-GS (see 'PGS share' lines)");
+		return false;
+	}
+
+	if (!Context::init_loader(vk_icdGetInstanceProcAddr, true))
+	{
+		Console.Error("paraLLEl-GS: Granite loader init failed");
+		return false;
+	}
+
+	ps4_instance_factory = std::make_unique<PS4InstanceFactory>();
+	ps4_device_factory = std::make_unique<PS4DeviceFactory>();
+	ps4_context = Util::make_handle<Context>();
+	ps4_context->set_instance_factory(ps4_instance_factory.get());
+	ps4_context->set_device_factory(ps4_device_factory.get());
+	ps4_context->set_application_info(&share.app_info);
+	ps4_context->set_num_thread_indices(1);
+
+	const ContextCreationFlags flags = CONTEXT_CREATION_ENABLE_PUSH_DESCRIPTOR_BIT;
+	const bool instance_ok = ps4_context->init_instance(nullptr, 0, flags);
+	const bool device_ok = instance_ok && ps4_context->init_device(share.physical_device, VK_NULL_HANDLE, nullptr, 0, flags);
+
+	// Granite's volkLoadInstance() replaced the global entry points; give GSDeviceVK its own back.
+	const bool restored = Vulkan::LoadVulkanInstanceFunctions(share.instance) &&
+	                      Vulkan::LoadVulkanDeviceFunctions(share.device);
+	Console.WriteLn("paraLLEl-GS: Granite context instance=%d device=%d, PCSX2 entry points restored=%d",
+		instance_ok, device_ok, restored);
+	if (!device_ok)
+		return false;
+
+	ps4_device = Util::make_handle<Device>();
+	ps4_device->set_context(*ps4_context);
+	Console.WriteLn("paraLLEl-GS: Granite device on GSDeviceVK's VkDevice (queue family %u)", share.queue_family);
+	return true;
+}
+#endif
+
 bool GSRendererPGS::Init()
 {
+#ifdef PCSX2_PS4
+	if (!InitPS4())
+		return false;
+#else
 	// Always force the reload, since the other backends may clobber the volk pointers.
 #if defined(ORBIS_VULKAN) || defined(PCSX2_PS4)
 	if (!Context::init_loader(vk_icdGetInstanceProcAddr, true))
@@ -261,15 +349,16 @@ bool GSRendererPGS::Init()
 	bool ret = wsi.init_simple(1, {});
 	if (!ret)
 		return false;
+#endif
 
 	// We will cycle through many memory contexts per frame most likely.
-	wsi.get_device().init_frame_contexts(12);
+	get_device().init_frame_contexts(12);
 
 	ResourceLayout layout;
-	Shaders<> suite(wsi.get_device(), layout, 0);
-	upscale_program = wsi.get_device().request_program(suite.upscale_vert, suite.upscale_frag);
-	sharpen_program = wsi.get_device().request_program(suite.sharpen_vert, suite.sharpen_frag);
-	blit_program = wsi.get_device().request_program(suite.quad, suite.blit);
+	Shaders<> suite(get_device(), layout, 0);
+	upscale_program = get_device().request_program(suite.upscale_vert, suite.upscale_frag);
+	sharpen_program = get_device().request_program(suite.sharpen_vert, suite.sharpen_frag);
+	blit_program = get_device().request_program(suite.quad, suite.blit);
 
 	GSOptions opts = {};
 	opts.vram_size = GSLocalMemory::m_vmsize;
@@ -280,8 +369,13 @@ bool GSRendererPGS::Init()
 
 	opts.dynamic_super_sampling = true;
 	opts.super_sampled_textures = GSConfig.PGSSuperSampleTextures != 0;
-	if (!iface.init(&wsi.get_device(), opts))
+	if (!iface.init(&get_device(), opts))
+	{
+		Console.Error("paraLLEl-GS: GSInterface init failed (driver requirements?)");
 		return false;
+	}
+	Console.WriteLn("paraLLEl-GS: ready (super sampling setting %u, high-res scanout %u)",
+		GSConfig.PGSSuperSampling, GSConfig.PGSHighResScanout);
 
 	current_super_sampling = opts.super_sampling;
 	current_ordered_super_sampling = opts.ordered_super_sampling;
@@ -570,6 +664,58 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	// Don't waste GPU time scanning out the same thing twice.
 	if (!frame_is_duped || !vsync.image)
 		vsync = iface.vsync(info);
+
+#ifdef PCSX2_PS4
+	{
+		// (AI-assisted) Submit Granite's work, then let GSDeviceVK draw the image (same queue, so the
+		// image's final barrier to fragment-shader reads covers GSDeviceVK's later submission).
+		if (vsync.image)
+		{
+			last_internal_width = vsync.internal_width;
+			last_internal_height = vsync.internal_height;
+			if (vsync.high_resolution_scanout)
+			{
+				last_internal_width *= 2;
+				last_internal_height *= 2;
+			}
+		}
+
+		Device &dev = get_device();
+		dev.flush_frame();
+
+		static u32 s_logged_frames = 0;
+		if (s_logged_frames < 3 || (s_logged_frames % 600) == 0)
+		{
+			Console.WriteLn("paraLLEl-GS: vsync %u image=%s %ux%u format=%d internal %ux%u mode %ux%u", s_logged_frames,
+				vsync.image ? "yes" : "no", vsync.image ? vsync.image->get_width() : 0,
+				vsync.image ? vsync.image->get_height() : 0, vsync.image ? int(vsync.image->get_format()) : 0,
+				vsync.internal_width, vsync.internal_height, vsync.mode_width, vsync.mode_height);
+		}
+		s_logged_frames++;
+
+		if (vsync.image)
+		{
+			float game_aspect = GetCurrentAspectRatioFloat(priv->smode1.CMOD == 0);
+			if (vsync.mode_width && vsync.mode_height)
+			{
+				const float horizontal_scanout_ratio = float(vsync.internal_width) / float(vsync.mode_width);
+				const float vertical_scanout_ratio = float(vsync.internal_height) / float(vsync.mode_height);
+				if (vertical_scanout_ratio > 0.0f)
+					game_aspect *= horizontal_scanout_ratio / vertical_scanout_ratio;
+			}
+			GSPGSPresentImage(vsync.image->get_image(), vsync.image->get_width(), vsync.image->get_height(),
+				vsync.image->get_format(), game_aspect);
+		}
+		else
+		{
+			GSPGSPresentImage(VK_NULL_HANDLE, 0, 0, VK_FORMAT_UNDEFINED, 0.0f);
+		}
+
+		dev.next_frame_context();
+		PerformanceMetrics::Update(registers_written, stats.num_render_passes != 0, false);
+		return;
+	}
+#endif
 
 	// Experimental heuristic. If running on an iGPU / APU, we're quite wary about draining the GPU for work
 	// in GPU bound scenarios. This should keep the GPU better fed at the cost of a little more latency.

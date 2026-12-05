@@ -11,6 +11,7 @@
 #include "GS/Renderers/Vulkan/VKBuilders.h"
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
 #include "GS/Renderers/Vulkan/VKSwapChain.h"
+#include "GS/Renderers/Vulkan/VKPGSShare.h"
 #include "GS/Renderers/Common/GSDevice.h"
 
 #include "BuildVersion.h"
@@ -188,6 +189,23 @@ GSDeviceVK::GSDeviceVK()
 
 GSDeviceVK::~GSDeviceVK() = default;
 
+// (AI-assisted) PS4SX2: see VKPGSShare.h.
+VKPGSShare& GetVKPGSShare()
+{
+	static VKPGSShare s_share;
+	return s_share;
+}
+
+// True when this device should also carry paraLLEl-GS (Granite runs on it).
+static bool PGSSharesDevice()
+{
+#ifdef PS4SX2_HAVE_PGS
+	return GSConfig.Renderer == GSRendererType::ParallelGS;
+#else
+	return false;
+#endif
+}
+
 VkInstance GSDeviceVK::CreateVulkanInstance(const WindowInfo& wi, OptionalExtensions* oe, bool enable_debug_utils,
 	bool enable_validation_layer)
 {
@@ -205,6 +223,10 @@ VkInstance GSDeviceVK::CreateVulkanInstance(const WindowInfo& wi, OptionalExtens
 	app_info.engineVersion = VK_MAKE_VERSION(
 		BuildVersion::GitTagHi, BuildVersion::GitTagMid, BuildVersion::GitTagLo);
 	app_info.apiVersion = VK_API_VERSION_1_1;
+	// (AI-assisted) paraLLEl-GS/Granite need Vulkan 1.3 core features (the PS4 driver reports 1.3).
+	const bool pgs_share = PGSSharesDevice();
+	if (pgs_share)
+		app_info.apiVersion = VK_API_VERSION_1_3;
 
 	VkInstanceCreateInfo instance_create_info = {};
 	instance_create_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -230,6 +252,21 @@ VkInstance GSDeviceVK::CreateVulkanInstance(const WindowInfo& wi, OptionalExtens
 	{
 		LOG_VULKAN_ERROR(res, "vkCreateInstance failed: ");
 		return nullptr;
+	}
+
+	if (pgs_share)
+	{
+		// Keep what Granite needs to inherit this instance.
+		VKPGSShare& share = GetVKPGSShare();
+		share = VKPGSShare();
+		share.instance = instance;
+		share.app_info = app_info;
+		share.app_info.pNext = nullptr;
+		share.instance_extensions.assign(enabled_extensions.begin(), enabled_extensions.end());
+		share.instance_info.pApplicationInfo = &share.app_info;
+		share.instance_info.enabledExtensionCount = static_cast<uint32_t>(share.instance_extensions.size());
+		share.instance_info.ppEnabledExtensionNames = share.instance_extensions.data();
+		Console.WriteLn("PGS share: Vulkan 1.3 instance with %u extensions", share.instance_info.enabledExtensionCount);
 	}
 
 	return instance;
@@ -713,6 +750,61 @@ bool GSDeviceVK::CreateDevice(VkSurfaceKHR surface, bool enable_validation_layer
 
 	device_info.pEnabledFeatures = &m_device_features;
 
+	// (AI-assisted) PS4SX2 + paraLLEl-GS: also enable the Vulkan 1.1/1.2/1.3 features the driver
+	// supports (minus robustness and capture/replay), so Granite can run on this device. The chain
+	// starts with features2, and pEnabledFeatures must then be null. Needs proper testing.
+	VKPGSShare& pgs = GetVKPGSShare();
+	const bool pgs_share = PGSSharesDevice() && pgs.instance == m_instance;
+	if (pgs_share)
+	{
+		pgs.vk11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+		pgs.vk12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+		pgs.vk13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+		pgs.features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+		pgs.features2.pNext = &pgs.vk11;
+		pgs.vk11.pNext = &pgs.vk12;
+		pgs.vk12.pNext = &pgs.vk13;
+		vkGetPhysicalDeviceFeatures2(m_physical_device, &pgs.features2);
+		const VkPhysicalDeviceFeatures supported = pgs.features2.features;
+
+		pgs.vk11.protectedMemory = VK_FALSE;
+		pgs.vk12.bufferDeviceAddressCaptureReplay = VK_FALSE;
+		pgs.vk12.bufferDeviceAddressMultiDevice = VK_FALSE;
+		pgs.vk13.robustImageAccess = VK_FALSE;
+
+		VkPhysicalDeviceFeatures core = m_device_features;
+#define PGS_CORE(name) core.name = core.name || supported.name
+		PGS_CORE(shaderInt16);
+		PGS_CORE(shaderInt64);
+		PGS_CORE(fragmentStoresAndAtomics);
+		PGS_CORE(vertexPipelineStoresAndAtomics);
+		PGS_CORE(shaderStorageImageWriteWithoutFormat);
+		PGS_CORE(shaderStorageImageReadWithoutFormat);
+		PGS_CORE(shaderStorageImageExtendedFormats);
+		PGS_CORE(shaderImageGatherExtended);
+		PGS_CORE(independentBlend);
+		PGS_CORE(imageCubeArray);
+		PGS_CORE(samplerAnisotropy);
+		PGS_CORE(textureCompressionBC);
+		PGS_CORE(multiDrawIndirect);
+		PGS_CORE(drawIndirectFirstInstance);
+		PGS_CORE(fillModeNonSolid);
+		PGS_CORE(depthClamp);
+		PGS_CORE(sampleRateShading);
+		PGS_CORE(shaderClipDistance);
+#undef PGS_CORE
+		core.robustBufferAccess = VK_FALSE;
+		pgs.features2.features = core;
+
+		device_info.pEnabledFeatures = nullptr;
+		device_info.pNext = &pgs.features2; // PCSX2's extension structs are appended after vk13 below.
+		Console.WriteLn("PGS share: device features 1.1/1.2/1.3 on (descriptorIndexing=%u timeline=%u bda=%u "
+						"8bit=%u 16bit=%u int16=%u scalar=%u sync2=%u sizecontrol=%u)",
+			pgs.vk12.descriptorIndexing, pgs.vk12.timelineSemaphore, pgs.vk12.bufferDeviceAddress,
+			pgs.vk12.storageBuffer8BitAccess, pgs.vk11.storageBuffer16BitAccess, core.shaderInt16,
+			pgs.vk12.scalarBlockLayout, pgs.vk13.synchronization2, pgs.vk13.subgroupSizeControl);
+	}
+
 	// Enable debug layer on debug builds
 	if (enable_validation_layer)
 	{
@@ -787,6 +879,31 @@ bool GSDeviceVK::CreateDevice(VkSurfaceKHR surface, bool enable_validation_layer
 
 	// Grab the graphics and present queues.
 	vkGetDeviceQueue(m_device, m_graphics_queue_family_index, 0, &m_graphics_queue);
+
+	if (pgs_share)
+	{
+		// What Granite inherits: same extensions and feature chain, only the graphics queue.
+		// The extension structs PCSX2 appended after vk13 live on this function's stack: cut them off.
+		pgs.vk13.pNext = nullptr;
+		pgs.physical_device = m_physical_device;
+		pgs.device = m_device;
+		pgs.queue = m_graphics_queue;
+		pgs.queue_family = m_graphics_queue_family_index;
+		pgs.device_extensions.assign(enabled_extensions.begin(), enabled_extensions.end());
+		pgs.queue_info = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+		pgs.queue_info.queueFamilyIndex = m_graphics_queue_family_index;
+		pgs.queue_info.queueCount = 1;
+		pgs.queue_info.pQueuePriorities = &pgs.queue_priority;
+		pgs.device_info = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+		pgs.device_info.pNext = &pgs.features2;
+		pgs.device_info.queueCreateInfoCount = 1;
+		pgs.device_info.pQueueCreateInfos = &pgs.queue_info;
+		pgs.device_info.enabledExtensionCount = static_cast<uint32_t>(pgs.device_extensions.size());
+		pgs.device_info.ppEnabledExtensionNames = pgs.device_extensions.data();
+		pgs.active = true;
+		Console.WriteLn("PGS share: device ready for paraLLEl-GS (%u extensions, queue family %u)",
+			pgs.device_info.enabledExtensionCount, pgs.queue_family);
+	}
 	if (surface)
 	{
 		vkGetDeviceQueue(m_device, m_present_queue_family_index, 0, &m_present_queue);
@@ -3655,6 +3772,10 @@ void GSDeviceVK::Destroy()
 	}
 
 	VKShaderCache::Destroy();
+
+	// (AI-assisted) The shared handles die with this device.
+	if (GetVKPGSShare().device == m_device)
+		GetVKPGSShare() = VKPGSShare();
 
 	if (m_device != VK_NULL_HANDLE)
 		vkDestroyDevice(m_device, nullptr);
