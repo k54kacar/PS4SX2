@@ -1,0 +1,87 @@
+name: paraLLEl-GS probe
+
+# (AI-assisted) Feasibility check only: builds paraLLEl-GS and the parts of Granite it needs as PS4
+# static libraries with the same SDK and toolchain as the emulator. It does not change the emulator.
+on:
+  workflow_dispatch:
+  push:
+    branches: [exp/pgs-probe]
+    paths:
+      - '.github/workflows/pgs-probe.yml'
+      - 'ps4/pgs/**'
+
+permissions:
+  contents: read
+
+env:
+  PS4_SDK_URL: ${{ vars.PS4_SDK_URL || 'https://github.com/Phoenixx1202/PS4SX2-SDK/releases/download/sdk-v2/ps4sx2-sdk-v2.tar.gz' }}
+  PS4_SDK_SHA256: ${{ vars.PS4_SDK_SHA256 || '0d7261c3e6c8e8d8e2e71d13ee9f39bcba8936fa1d50dbfce6e279c3c4e99822' }}
+
+jobs:
+  probe:
+    name: Build paraLLEl-GS for PS4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Restore PS4 SDK
+        run: python3 tools/ci/fetch-sdk.py --destination "$RUNNER_TEMP/ps4-sdk" --component linux
+
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates curl gnupg cmake ninja-build rsync python3 libxml2 libtinfo6 zlib1g
+          curl --fail --location --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
+          gpg --dearmor < "$RUNNER_TEMP/llvm.asc" | sudo tee /usr/share/keyrings/llvm-ci.gpg >/dev/null
+          echo 'deb [signed-by=/usr/share/keyrings/llvm-ci.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main' | sudo tee /etc/apt/sources.list.d/llvm-ci.list
+          sudo apt-get update
+          sudo apt-get install -y clang-21 llvm-21 lld-21
+
+      - name: Fetch paraLLEl-GS
+        run: |
+          set -euo pipefail
+          git clone --recursive --depth 1 --shallow-submodules https://github.com/Arntzen-Software/parallel-gs "$RUNNER_TEMP/parallel-gs"
+          mkdir -p ci-output
+          git -C "$RUNNER_TEMP/parallel-gs" log -1 --format='parallel-gs %H %cd' > ci-output/pgs-info.txt
+          git -C "$RUNNER_TEMP/parallel-gs" submodule status --recursive >> ci-output/pgs-info.txt
+
+      - name: Configure and build
+        run: |
+          set -uo pipefail
+          export OPENORBIS="$RUNNER_TEMP/ps4-sdk/linux/openorbis"
+          export OO_PS4_TOOLCHAIN="$OPENORBIS"
+          export PS4_SYSROOT="$RUNNER_TEMP/ps4-sdk/linux/sysroot"
+          chmod +x "$OPENORBIS"/bin/*
+          cmake -S "$RUNNER_TEMP/parallel-gs" -B "$RUNNER_TEMP/pgs-build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/ps4/toolchain/ps4-love-modern.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG -march=btver2" \
+            -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -march=btver2 -fexceptions" \
+            -DPARALLEL_GS_STANDALONE=ON \
+            -DGRANITE_RENDERDOC_CAPTURE=OFF \
+            -DGRANITE_TOOLS=OFF \
+            -DGRANITE_INSTALL_TARGETS=OFF \
+            -DGRANITE_VULKAN_DXGI_INTEROP=OFF \
+            2>&1 | tee ci-output/configure.log
+          echo "configure exit: ${PIPESTATUS[0]}" | tee -a ci-output/summary.txt
+          cmake --build "$RUNNER_TEMP/pgs-build" --target parallel-gs -j"$(nproc)" -- -k 0 2>&1 | tee ci-output/build.log
+          echo "build exit: ${PIPESTATUS[0]}" | tee -a ci-output/summary.txt
+          grep -c ' error: ' ci-output/build.log | sed 's/^/compile errors: /' | tee -a ci-output/summary.txt || true
+          grep -h ' error: ' ci-output/build.log | sed -E 's/^[^ ]*\/(parallel-gs\/)?//' | sort | uniq -c | sort -rn | head -40 > ci-output/errors-top.txt || true
+          find "$RUNNER_TEMP/pgs-build" -name '*.a' -printf '%s %p\n' | sort -k2 > ci-output/libs.txt
+          cat ci-output/libs.txt
+
+      - name: Upload probe results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pgs-probe-${{ github.run_id }}
+          path: ci-output/
+          retention-days: 14
