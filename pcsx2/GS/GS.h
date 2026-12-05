@@ -20,7 +20,8 @@ enum class RenderAPI
 	Metal,
 	D3D12,
 	Vulkan,
-	OpenGL
+	OpenGL,
+	Granite, // (AI-assisted) paraLLEl-GS owns its own Vulkan device
 };
 
 enum class GSVideoMode : u8

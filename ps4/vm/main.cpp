@@ -641,6 +641,17 @@ static void* RunVM(void*)
 	ProbeLog("CDVD timing: %s\n", fast_cdvd ? "accelerated by opt-in marker" : "normal (compatibility default)");
 	// (AI-assisted) Let the backend choose the compiled renderer; on this PS4 build that is Vulkan.
 	settings->SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::VK));
+#ifdef PS4SX2_HAVE_PGS
+	// (AI-assisted) paraLLEl-GS, opt-in by marker. Experimental: the picture is not hooked up to VideoOut
+	// yet (step B3), so with the marker a game is expected to fail to start. Needs proper testing.
+	if (access("/data/PS4SX2/vm-renderer-pgs", F_OK) == 0)
+	{
+		settings->SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::ParallelGS));
+		ProbeLog("GS renderer: paraLLEl-GS (marker vm-renderer-pgs)\n");
+	}
+	else
+		ProbeLog("GS renderer: Vulkan hardware (paraLLEl-GS built in, marker vm-renderer-pgs absent)\n");
+#endif
 	settings->SetFloatValue("EmuCore/GS", "upscale_multiplier", 1.0f);
 	const bool disable_shader_cache = access("/data/PS4SX2/vm-no-shader-cache", F_OK) == 0;
 	settings->SetBoolValue("EmuCore/GS", "DisableShaderCache", disable_shader_cache);

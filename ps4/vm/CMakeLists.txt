@@ -324,6 +324,28 @@ target_compile_options(vm_boot PRIVATE -march=btver2 -msse4.1 -mno-avx2 -mno-bmi
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include compare>" "SHELL:-include strings.h")
 target_link_options(vm_boot PRIVATE --gc-sections --error-limit=0)
 ps4_link_mesa(vm_boot)
+# (AI-assisted) paraLLEl-GS (Arntzen-Software/parallel-gs, LGPL-3.0+) as an optional second GS renderer,
+# selected at run time by the marker /data/PS4SX2/vm-renderer-pgs. build-wsl.sh builds its static
+# libraries first and writes pgs-flags.cmake (Granite's include directories, public definitions and
+# libraries, read from its build.ninja). Needs proper testing on the console.
+option(PCSX2_VM_PGS "Link paraLLEl-GS as an optional GS renderer" OFF)
+if(PCSX2_VM_PGS)
+  if(NOT PGS_BUILD OR NOT EXISTS "${PGS_BUILD}/pgs-flags.cmake")
+    message(FATAL_ERROR "PCSX2_VM_PGS=ON needs PGS_BUILD with pgs-flags.cmake (run build-wsl.sh)")
+  endif()
+  include("${PGS_BUILD}/pgs-flags.cmake")
+  set(pgs_renderer_source "${PCSX2_ROOT}/pcsx2/GS/Renderers/parallel-gs/GSRendererPGS.cpp")
+  target_sources(vm_boot PRIVATE "${pgs_renderer_source}")
+  # Granite's headers first for the two files that include them, as in upstream PCSX2.
+  set_source_files_properties("${PCSX2_ROOT}/pcsx2/GS/GS.cpp" "${pgs_renderer_source}" PROPERTIES
+    INCLUDE_DIRECTORIES "${PGS_INCLUDE_DIRS}"
+    COMPILE_DEFINITIONS "HAVE_PARALLEL_GS;${PGS_DEFINES}"
+    COMPILE_OPTIONS "-fexceptions;-Wno-shadow")
+  set_property(SOURCE "${PCSX2_ROOT}/pcsx2/GS/Renderers/Vulkan/VKLoader.cpp"
+    APPEND PROPERTY COMPILE_DEFINITIONS HAVE_PARALLEL_GS)
+  target_compile_definitions(vm_boot PRIVATE PS4SX2_HAVE_PGS=1)
+  target_link_libraries(vm_boot PRIVATE --start-group ${PGS_LIBRARIES} --end-group)
+endif()
 target_link_libraries(vm_boot PRIVATE glslang glslang-default-resource-limits ryml ps4_audio_resampler ps4_chd
   png jpeg webp z ${PCSX2_ROOT}/ps4/deps/prefix/lib/libzstd.a ${PCSX2_ROOT}/ps4/deps/prefix/lib/liblz4.a
   SceNet SceNetCtl SceHttp SceSsl

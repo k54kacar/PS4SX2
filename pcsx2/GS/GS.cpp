@@ -1,6 +1,13 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+// (AI-assisted) paraLLEl-GS (Arntzen-Software/parallel-gs, LGPL-3.0+) as a second renderer, as in upstream PCSX2.
+// Only in builds with PCSX2_VM_PGS=ON; Granite's headers come first, like upstream.
+#ifdef HAVE_PARALLEL_GS
+#include "GS/Renderers/parallel-gs/GSRendererPGS.h"
+std::unique_ptr<GSRendererPGS> g_pgs_renderer;
+#endif
+
 #include "Config.h"
 #include "Counters.h"
 #include "ImGui/FullscreenUI.h"
@@ -89,6 +96,11 @@ static RenderAPI GetAPIForRenderer(GSRendererType renderer)
 		case GSRendererType::VK:
 			return RenderAPI::Vulkan;
 
+#ifdef HAVE_PARALLEL_GS
+		case GSRendererType::ParallelGS:
+			return RenderAPI::Granite;
+#endif
+
 #ifdef _WIN32
 		case GSRendererType::DX11:
 			return RenderAPI::D3D11;
@@ -166,6 +178,12 @@ static bool OpenGSDevice(GSRendererType renderer, bool clear_state_on_fail, bool
 #endif
 			g_gs_device = std::make_unique<GSDeviceVK>();
 			break;
+#endif
+
+#ifdef HAVE_PARALLEL_GS
+		case RenderAPI::Granite:
+			// The renderer owns its own device.
+			return true;
 #endif
 
 		default:
@@ -258,6 +276,21 @@ static bool OpenGSRenderer(GSRendererType renderer, u8* basemem)
 			free(testp);
 	}
 #endif
+#ifdef HAVE_PARALLEL_GS
+	if (renderer == GSRendererType::ParallelGS)
+	{
+		g_pgs_renderer = std::make_unique<GSRendererPGS>(basemem);
+		if (!g_pgs_renderer->Init())
+		{
+			Console.Error("paraLLEl-GS: Init() failed");
+			g_pgs_renderer.reset();
+			return false;
+		}
+		Console.WriteLn("paraLLEl-GS: renderer created");
+		g_perfmon.Reset();
+		return true;
+	}
+#endif
 	if (renderer == GSRendererType::Null)
 	{
 		g_gs_renderer = std::make_unique<GSRendererNull>();
@@ -287,6 +320,10 @@ static void CloseGSRenderer()
 {
 	GSTextureReplacements::Shutdown();
 
+#ifdef HAVE_PARALLEL_GS
+	g_pgs_renderer.reset();
+#endif
+
 	if (g_gs_renderer)
 	{
 		g_gs_renderer->Destroy();
@@ -298,6 +335,15 @@ bool GSreopen(bool recreate_device, bool recreate_renderer, GSRendererType new_r
 	std::optional<const Pcsx2Config::GSOptions*> old_config)
 {
 	Console.WriteLn("Reopening GS with %s device", recreate_device ? "new" : "existing");
+
+#ifdef HAVE_PARALLEL_GS
+	// (AI-assisted) Not supported with paraLLEl-GS on PS4 yet: it keeps running with the old settings.
+	if (g_pgs_renderer)
+	{
+		Console.Warning("paraLLEl-GS: GS reopen is not supported on PS4, ignored");
+		return true;
+	}
+#endif
 
 	g_gs_renderer->Flush(GSState::GSFlushReason::GSREOPEN);
 
@@ -443,6 +489,13 @@ void GSclose()
 
 void GSreset(bool hardware_reset)
 {
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+		g_pgs_renderer->Reset(hardware_reset);
+#endif
+	if (!g_gs_renderer)
+		return;
+
 	Console.WriteLn("[dbg] gsreset: hw=%d renderer=%p vtbl=%p", (int)hardware_reset, (void*)g_gs_renderer.get(),
 		(void*)*(void**)g_gs_renderer.get());
 	g_gs_renderer->Reset(hardware_reset);
@@ -461,16 +514,25 @@ void GSreset(bool hardware_reset)
 
 void GSgifSoftReset(u32 mask)
 {
-	g_gs_renderer->SoftReset(mask);
+	if (g_gs_renderer)
+		g_gs_renderer->SoftReset(mask);
 }
 
 void GSwriteCSR(u32 csr)
 {
-	g_gs_renderer->WriteCSR(csr);
+	if (g_gs_renderer)
+		g_gs_renderer->WriteCSR(csr);
 }
 
 void GSInitAndReadFIFO(u8* mem, u32 size)
 {
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+	{
+		g_pgs_renderer->ReadFIFO(mem, size);
+		return;
+	}
+#endif
 	GL_PERF("Init and read FIFO %u qwc", size);
 	g_gs_renderer->InitReadFIFO(mem, size);
 	g_gs_renderer->ReadFIFO(mem, size);
@@ -478,28 +540,39 @@ void GSInitAndReadFIFO(u8* mem, u32 size)
 
 void GSReadLocalMemoryUnsync(u8* mem, u32 qwc, u64 BITBLITBUF, u64 TRXPOS, u64 TRXREG)
 {
-	g_gs_renderer->ReadLocalMemoryUnsync(mem, qwc, GIFRegBITBLTBUF{BITBLITBUF}, GIFRegTRXPOS{TRXPOS}, GIFRegTRXREG{TRXREG});
+	if (g_gs_renderer)
+		g_gs_renderer->ReadLocalMemoryUnsync(mem, qwc, GIFRegBITBLTBUF{BITBLITBUF}, GIFRegTRXPOS{TRXPOS}, GIFRegTRXREG{TRXREG});
 }
 
 void GSgifTransfer(const u8* mem, u32 size)
 {
 	PS4_WORKER_SCOPE(GSTransfer);
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+	{
+		g_pgs_renderer->Transfer(mem, size);
+		return;
+	}
+#endif
 	g_gs_renderer->Transfer<3>(mem, size);
 }
 
 void GSgifTransfer1(u8* mem, u32 addr)
 {
-	g_gs_renderer->Transfer<0>(const_cast<u8*>(mem) + addr, (0x4000 - addr) / 16);
+	if (g_gs_renderer)
+		g_gs_renderer->Transfer<0>(const_cast<u8*>(mem) + addr, (0x4000 - addr) / 16);
 }
 
 void GSgifTransfer2(u8* mem, u32 size)
 {
-	g_gs_renderer->Transfer<1>(const_cast<u8*>(mem), size);
+	if (g_gs_renderer)
+		g_gs_renderer->Transfer<1>(const_cast<u8*>(mem), size);
 }
 
 void GSgifTransfer3(u8* mem, u32 size)
 {
-	g_gs_renderer->Transfer<2>(const_cast<u8*>(mem), size);
+	if (g_gs_renderer)
+		g_gs_renderer->Transfer<2>(const_cast<u8*>(mem), size);
 }
 
 void GSvsync(u32 field, bool registers_written)
@@ -508,6 +581,13 @@ void GSvsync(u32 field, bool registers_written)
 		static bool logged = false;
 		if (!logged) { logged = true; printf("[dbg] gsvsync called field=%u\n", field); fflush(stdout); }
 	}
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+	{
+		g_pgs_renderer->VSync(field, registers_written);
+		return;
+	}
+#endif
 	// Update this here because we need to check if the pending draw affects the current frame, so our regs need to be updated.
 	if (0) Console.WriteLn("[dbg] gsvsync: field=%u renderer=%p vtbl=%p", field, (void*)g_gs_renderer.get(),
 		g_gs_renderer ? (void*)*(void**)g_gs_renderer.get() : nullptr);
@@ -527,6 +607,20 @@ void GSvsync(u32 field, bool registers_written)
 
 int GSfreeze(FreezeAction mode, freezeData* data)
 {
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+	{
+		if (mode == FreezeAction::Save)
+			return g_pgs_renderer->Freeze(data, false);
+		else if (mode == FreezeAction::Size)
+			return g_pgs_renderer->Freeze(data, true);
+		else // if (mode == FreezeAction::Load)
+			return g_pgs_renderer->Defrost(data);
+	}
+#endif
+	if (!g_gs_renderer)
+		return -1;
+
 	if (mode == FreezeAction::Save)
 	{
 		return g_gs_renderer->Freeze(data, false);
@@ -553,6 +647,10 @@ int GSfreeze(FreezeAction mode, freezeData* data)
 
 void GSQueueSnapshot(const std::string& path, u32 gsdump_frames)
 {
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+		g_pgs_renderer->QueueSnapshot(path, gsdump_frames);
+#endif
 	if (g_gs_renderer)
 		g_gs_renderer->QueueSnapshot(path, gsdump_frames);
 }
@@ -604,18 +702,36 @@ void GSGameChanged()
 
 bool GSHasDisplayWindow()
 {
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+		return g_pgs_renderer->GetWindowInfo().type != WindowInfo::Type::Surfaceless;
+#endif
 	pxAssert(g_gs_device);
 	return (g_gs_device->GetWindowInfo().type != WindowInfo::Type::Surfaceless);
 }
 
 void GSResizeDisplayWindow(u32 width, u32 height, float scale)
 {
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+	{
+		g_pgs_renderer->ResizeWindow(width, height, scale);
+		return;
+	}
+#endif
 	g_gs_device->ResizeWindow(width, height, scale);
 	ImGuiManager::WindowResized();
 }
 
 void GSUpdateDisplayWindow()
 {
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+	{
+		g_pgs_renderer->UpdateWindow();
+		return;
+	}
+#endif
 	if (!g_gs_device->UpdateWindow())
 	{
 		Host::ReportErrorAsync("Error", TRANSLATE_SV("GS", "Failed to change window after update. The log may contain more information."));
@@ -634,6 +750,13 @@ void GSSetVSyncMode(GSVSyncMode mode, bool allow_present_throttle)
 	}};
 	Console.WriteLnFmt(Color_StrongCyan, "Setting vsync mode: {}{}", modes[static_cast<size_t>(mode)],
 		allow_present_throttle ? " (throttle allowed)" : "");
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+	{
+		g_pgs_renderer->SetVSyncMode(mode, allow_present_throttle);
+		return;
+	}
+#endif
 	g_gs_device->SetVSyncMode(mode, allow_present_throttle);
 }
 
@@ -699,6 +822,20 @@ std::vector<GSAdapterInfo> GSGetAdapterInfo(GSRendererType renderer)
 		break;
 #endif
 
+#ifdef HAVE_PARALLEL_GS
+		case GSRendererType::ParallelGS:
+		{
+			// Dummy info.
+			GSAdapterInfo adapter = {};
+			adapter.name = "default";
+			adapter.fullscreen_modes = {"fullscreen"};
+			adapter.max_texture_size = 4096;
+			adapter.max_upscale_multiplier = 4;
+			ret.push_back(std::move(adapter));
+		}
+		break;
+#endif
+
 		default:
 			break;
 	}
@@ -714,6 +851,10 @@ u32 GSGetMaxUpscaleMultiplier(u32 max_texture_size)
 
 GSVideoMode GSgetDisplayMode()
 {
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+		return GSVideoMode::Unknown;
+#endif
 	GSRenderer* gs = g_gs_renderer.get();
 
 	return gs->GetVideoMode();
@@ -721,6 +862,13 @@ GSVideoMode GSgetDisplayMode()
 
 void GSgetInternalResolution(int* width, int* height)
 {
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+	{
+		g_pgs_renderer->GetInternalResolution(width, height);
+		return;
+	}
+#endif
 	GSRenderer* gs = g_gs_renderer.get();
 	if (!gs)
 	{
@@ -736,6 +884,13 @@ void GSgetInternalResolution(int* width, int* height)
 
 void GSgetStats(SmallStringBase& info)
 {
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+	{
+		info.assign("paraLLEl-GS");
+		return;
+	}
+#endif
 	GSPerfMon& pm = g_perfmon;
 	const char* api_name = GSDevice::RenderAPIToString(g_gs_device->GetRenderAPI());
 	if (GSCurrentRenderer == GSRendererType::SW)
@@ -811,7 +966,7 @@ void GSgetStats(SmallStringBase& info)
 
 void GSgetMemoryStats(SmallStringBase& info)
 {
-	if (!g_texture_cache)
+	if (!g_texture_cache || !g_gs_device)
 	{
 		info.assign("");
 		return;
@@ -859,6 +1014,13 @@ void GSgetTitleStats(std::string& info)
 	static constexpr const char* deinterlace_modes[] = {
 		"Automatic", "None", "Weave tff", "Weave bff", "Bob tff", "Bob bff", "Blend tff", "Blend bff", "Adaptive tff", "Adaptive bff"};
 
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+	{
+		info = "paraLLEl-GS";
+		return;
+	}
+#endif
 	const char* api_name = GSDevice::RenderAPIToString(g_gs_device->GetRenderAPI());
 	const char* hw_sw_name = (GSCurrentRenderer == GSRendererType::Null) ? " Null" : (GSIsHardwareRenderer() ? " HW" : " SW");
 	const char* deinterlace_mode = deinterlace_modes[static_cast<int>(GSConfig.InterlaceMode)];
@@ -872,6 +1034,13 @@ void GSUpdateConfig(const Pcsx2Config::GSOptions& new_config)
 {
 	Pcsx2Config::GSOptions old_config(std::move(GSConfig));
 	GSConfig = new_config;
+#ifdef HAVE_PARALLEL_GS
+	if (g_pgs_renderer)
+	{
+		g_pgs_renderer->UpdateConfig();
+		return;
+	}
+#endif
 	if (!g_gs_renderer)
 		return;
 
