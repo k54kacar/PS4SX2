@@ -344,7 +344,8 @@ if(PCSX2_VM_PGS)
   set_property(SOURCE "${PCSX2_ROOT}/pcsx2/GS/Renderers/Vulkan/VKLoader.cpp"
     APPEND PROPERTY COMPILE_DEFINITIONS HAVE_PARALLEL_GS)
   target_compile_definitions(vm_boot PRIVATE PS4SX2_HAVE_PGS=1)
-  target_link_libraries(vm_boot PRIVATE --start-group ${PGS_LIBRARIES} --end-group)
+  # The toolchain already links all libraries inside one --start-group/--end-group.
+  target_link_libraries(vm_boot PRIVATE ${PGS_LIBRARIES})
 endif()
 target_link_libraries(vm_boot PRIVATE glslang glslang-default-resource-limits ryml ps4_audio_resampler ps4_chd
   png jpeg webp z ${PCSX2_ROOT}/ps4/deps/prefix/lib/libzstd.a ${PCSX2_ROOT}/ps4/deps/prefix/lib/liblz4.a
