@@ -22,7 +22,8 @@ public:
 	GSState();
 	virtual ~GSState();
 
-	static constexpr int GetSaveStateSize(int version);
+	// (AI-assisted) Not constexpr, as in upstream PCSX2: GSRendererPGS.cpp calls it from another file.
+	static int GetSaveStateSize(int version);
 
 private:
 	// RESTRICT prevents multiple loads of the same part of the register when accessing its bitfields (the compiler is happy to know that memory writes in-between will not go there)
