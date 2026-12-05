@@ -38,6 +38,8 @@
 #endif
 #if defined(PCSX2_PS4)
 #include <unistd.h> // (AI-assisted) access() for the PS4 flip marker
+#include <algorithm> // (AI-assisted) PGS probe
+#include <cstring>
 #endif
 
 // vk-285-36, vk-285-38: the GS thread's time in Vulkan calls, by kind (VKOrbisTiming.h), printed
@@ -847,6 +849,110 @@ bool GSDeviceVK::CreateDevice(VkSurfaceKHR surface, bool enable_validation_layer
 	return true;
 }
 
+// (AI-assisted) Read-only probe: logs whether this driver meets paraLLEl-GS's minimum requirements
+// (gs/gs_renderer.cpp GSRenderer::init in Arntzen-Software/parallel-gs). It enables nothing and
+// changes no device state. Feature structs are only chained when the device's API version or
+// extension list says the driver knows them. Needs proper testing on the console.
+static void LogParallelGSRequirements(VkPhysicalDevice physical_device)
+{
+	VkPhysicalDeviceProperties props = {};
+	vkGetPhysicalDeviceProperties(physical_device, &props);
+	const u32 api = props.apiVersion;
+	Console.WriteLn("PGS probe: device '%s' Vulkan %u.%u.%u driver 0x%08x vendor 0x%04x device 0x%04x", props.deviceName,
+		VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api), VK_API_VERSION_PATCH(api), props.driverVersion,
+		props.vendorID, props.deviceID);
+
+	u32 count = 0;
+	vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &count, nullptr);
+	std::vector<VkExtensionProperties> exts(count);
+	if (count)
+		vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &count, exts.data());
+	auto has = [&exts](const char* name) {
+		return std::any_of(exts.begin(), exts.end(),
+			[name](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, name) == 0; });
+	};
+	const bool v12 = api >= VK_API_VERSION_1_2;
+	const bool v13 = api >= VK_API_VERSION_1_3;
+	for (const char* name : {"VK_KHR_timeline_semaphore", "VK_EXT_descriptor_indexing", "VK_KHR_buffer_device_address",
+			 "VK_KHR_8bit_storage", "VK_KHR_16bit_storage", "VK_EXT_scalar_block_layout", "VK_EXT_subgroup_size_control",
+			 "VK_KHR_synchronization2", "VK_KHR_shader_float16_int8", "VK_KHR_swapchain", "VK_KHR_display"})
+		Console.WriteLn("PGS probe: extension %s %s", name, has(name) ? "yes" : "no");
+
+	VkPhysicalDeviceFeatures2 features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+	VkPhysicalDevice16BitStorageFeatures storage16 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+	VkPhysicalDevice8BitStorageFeatures storage8 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES};
+	VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
+	VkPhysicalDeviceDescriptorIndexingFeatures indexing = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+	VkPhysicalDeviceBufferDeviceAddressFeatures bda = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
+	VkPhysicalDeviceScalarBlockLayoutFeatures scalar = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES};
+	VkPhysicalDeviceSynchronization2Features sync2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES};
+	VkPhysicalDeviceSubgroupSizeControlFeatures size_control = {
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES};
+	Vulkan::AddPointerToChain(&features2, &storage16); // core in 1.1
+	if (v12 || has("VK_KHR_8bit_storage"))
+		Vulkan::AddPointerToChain(&features2, &storage8);
+	if (v12 || has("VK_KHR_timeline_semaphore"))
+		Vulkan::AddPointerToChain(&features2, &timeline);
+	if (v12 || has("VK_EXT_descriptor_indexing"))
+		Vulkan::AddPointerToChain(&features2, &indexing);
+	if (v12 || has("VK_KHR_buffer_device_address"))
+		Vulkan::AddPointerToChain(&features2, &bda);
+	if (v12 || has("VK_EXT_scalar_block_layout"))
+		Vulkan::AddPointerToChain(&features2, &scalar);
+	if (v13 || has("VK_KHR_synchronization2"))
+		Vulkan::AddPointerToChain(&features2, &sync2);
+	if (v13 || has("VK_EXT_subgroup_size_control"))
+		Vulkan::AddPointerToChain(&features2, &size_control);
+	vkGetPhysicalDeviceFeatures2(physical_device, &features2);
+
+	VkPhysicalDeviceProperties2 properties2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+	VkPhysicalDeviceSubgroupProperties subgroup = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+	VkPhysicalDeviceSubgroupSizeControlProperties size_props = {
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+	Vulkan::AddPointerToChain(&properties2, &subgroup); // core in 1.1
+	if (v13 || has("VK_EXT_subgroup_size_control"))
+		Vulkan::AddPointerToChain(&properties2, &size_props);
+	vkGetPhysicalDeviceProperties2(physical_device, &properties2);
+
+	constexpr VkSubgroupFeatureFlags required_ops = VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT |
+		VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_BASIC_BIT;
+	const bool ops_ok = (subgroup.supportedOperations & required_ops) == required_ops &&
+		(subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT);
+	// parallel-gs asks for subgroup sizes 4..64 (log2 2..6) with size control in compute.
+	const bool size_ok = size_control.subgroupSizeControl && size_control.computeFullSubgroups &&
+		size_props.minSubgroupSize <= 4 && size_props.maxSubgroupSize >= 64 &&
+		(size_props.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
+	const u32 shared = props.limits.maxComputeSharedMemorySize;
+
+	struct Item
+	{
+		const char* name;
+		bool ok;
+	};
+	const Item items[] = {
+		{"descriptorIndexing (runtime arrays)", indexing.runtimeDescriptorArray && indexing.descriptorBindingPartiallyBound},
+		{"timelineSemaphore", timeline.timelineSemaphore != 0},
+		{"bufferDeviceAddress", bda.bufferDeviceAddress != 0},
+		{"storageBuffer8BitAccess", storage8.storageBuffer8BitAccess != 0},
+		{"storageBuffer16BitAccess", storage16.storageBuffer16BitAccess != 0},
+		{"shaderInt16", features2.features.shaderInt16 != 0},
+		{"scalarBlockLayout", scalar.scalarBlockLayout != 0},
+		{"subgroup ops arithmetic/shuffle/vote/ballot/basic in compute", ops_ok},
+		{"subgroup size control 4..64", size_ok},
+		{"32 KiB shared memory", shared >= 32 * 1024},
+		{"synchronization2 (Granite)", sync2.synchronization2 != 0},
+	};
+	bool all = true;
+	for (const Item& item : items)
+	{
+		Console.WriteLn("PGS probe: %-60s %s", item.name, item.ok ? "OK" : "MISSING");
+		all &= item.ok;
+	}
+	Console.WriteLn("PGS probe: subgroup size %u, size control min %u max %u, compute shared memory %u bytes",
+		subgroup.subgroupSize, size_props.minSubgroupSize, size_props.maxSubgroupSize, shared);
+	Console.WriteLn("PGS probe: result %s", all ? "ALL REQUIREMENTS MET" : "requirements missing (see above)");
+}
+
 bool GSDeviceVK::ProcessDeviceExtensions()
 {
 	// advanced feature checks
@@ -977,6 +1083,14 @@ bool GSDeviceVK::ProcessDeviceExtensions()
 		m_optional_extensions.vk_ext_attachment_feedback_loop_layout ? "supported" : "NOT supported");
 	Console.WriteLn("VK_EXT_fragment_shader_interlock is %s",
 		m_optional_extensions.vk_ext_fragment_shader_interlock ? "supported" : "NOT supported");
+
+	// (AI-assisted) Once per run; marker vm-no-pgs-probe turns it off.
+	static bool s_pgs_probe_done = false;
+	if (!s_pgs_probe_done && access("/data/PS4SX2/vm-no-pgs-probe", F_OK) != 0)
+	{
+		s_pgs_probe_done = true;
+		LogParallelGSRequirements(m_physical_device);
+	}
 
 	return true;
 }
