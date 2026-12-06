@@ -1039,6 +1039,16 @@ void Achievements::ClientLoadGameCallback(int result, const char* error_message,
 		// Unknown game.
 		Console.WriteLn(Color_StrongYellow, "Achievements: Unknown game '%s', disabling achievements.", s_game_hash.c_str());
 		DisableHardcoreMode();
+#ifdef PCSX2_PS4
+		// (AI-assisted) PS4SX2: say so on screen; otherwise nothing shows that achievements are off for this disc.
+		if (EmuConfig.Achievements.Notifications)
+		{
+			MTGS::RunOnGSThread([hash = s_game_hash]() {
+				ImGuiFullscreen::AddNotification("achievement_summary", 10.0f, "RetroAchievements",
+					fmt::format("This version of the game is not on RetroAchievements (hash {}).", hash), std::string());
+			});
+		}
+#endif
 		return;
 	}
 	else if (result == RC_LOGIN_REQUIRED)

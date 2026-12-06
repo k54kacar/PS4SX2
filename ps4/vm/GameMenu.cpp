@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 // (AI-assisted) Uses the same Vulkan/ImGui presentation as the in-game HUD.
 #include "GameMenu.h"
+#include "Achievements.h"
 #include "InGameMenuState.h"
 #include "PhysicalDisc.h"
 #include "CoverDownload.h"
@@ -737,6 +738,9 @@ namespace PS4GameMenu
 		pump_library_cover();
 		for (;;)
 		{
+			// (AI-assisted) RetroAchievements: finish the token login while the menu is open (shows the
+			// login notification here instead of only after a game starts). Nothing happens when it is off.
+			Achievements::IdleUpdate();
 			const double now = timer.GetTimeSeconds();
 			if (library_cover.Collect())
 			{

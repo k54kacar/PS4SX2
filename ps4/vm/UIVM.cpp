@@ -188,7 +188,9 @@ namespace ImGuiManager
 	}
 	bool InitializeFullscreenUI()
 	{
-		return false;
+		// (AI-assisted) Only Achievements.cpp asks this, before queuing its login and game-summary
+		// notifications. There is no fullscreen UI here, but notifications are drawn (DrawNotifications).
+		return true;
 	}
 	bool Initialize()
 	{
