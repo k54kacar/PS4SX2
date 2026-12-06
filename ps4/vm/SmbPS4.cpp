@@ -463,18 +463,15 @@ namespace PS4Smb
 		Session session;
 		if (!session.Connect(config.server, config.share, result.error))
 			return result;
-		if (!config.folder.empty())
+		// OPL layout: the DVD and CD folders inside Folder (or the share root); otherwise Folder itself.
+		const auto join = [&config](const char* sub) { return config.folder.empty() ? std::string(sub) : config.folder + "/" + sub; };
+		const bool dvd = ListFolder(session, config, join("DVD"), result.games);
+		const bool cd = ListFolder(session, config, join("CD"), result.games);
+		if (!dvd && !cd && !ListFolder(session, config, config.folder, result.games))
 		{
-			if (!ListFolder(session, config, config.folder, result.games))
-				result.error = "Folder '" + config.folder + "' not found: " + smb2_get_error(session.Get());
-		}
-		else
-		{
-			// OPL layout: DVD and CD folders; otherwise the share root.
-			const bool dvd = ListFolder(session, config, "DVD", result.games);
-			const bool cd = ListFolder(session, config, "CD", result.games);
-			if (!dvd && !cd && !ListFolder(session, config, "", result.games))
-				result.error = std::string("Could not list the share: ") + smb2_get_error(session.Get());
+			result.error = config.folder.empty() ? std::string("Could not list the share: ") :
+			                                       "Folder '" + config.folder + "' not found: ";
+			result.error += smb2_get_error(session.Get());
 		}
 		std::sort(result.games.begin(), result.games.end(), [](const Game& a, const Game& b) { return a.title < b.title; });
 		ProbeLog("SMB: %zu game(s) on %s%s%s\n", result.games.size(), result.location.c_str(),

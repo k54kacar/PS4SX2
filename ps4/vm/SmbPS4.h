@@ -5,7 +5,7 @@
 //   Enabled = true
 //   Server = 192.168.1.10        (IP address; host names need DNS, which this port may not have)
 //   Share = PS2
-//   Folder =                     (optional sub folder; empty: the OPL folders DVD and CD, else the root)
+//   Folder =                     (optional; its OPL folders DVD and CD are listed, else the folder itself)
 //   User = name                  (empty for guest access)
 //   Password = secret
 //   Domain =                     (optional)
