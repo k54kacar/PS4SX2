@@ -369,7 +369,8 @@ namespace PS4Settings
 			else if (!s_game_ini->Save(&error))
 			{
 				s_status = "Could not save " + s_game_ini->GetFileName();
-				ProbeLog("Game settings: save failed %s\n", s_game_ini->GetFileName().c_str());
+				ProbeLog("Game settings: save FAILED %s: %s\n", s_game_ini->GetFileName().c_str(),
+					error.GetDescription().c_str());
 				return;
 			}
 			const bool reloaded = VMManager::ReloadGameSettings();
@@ -380,8 +381,16 @@ namespace PS4Settings
 		void SaveGlobal(const char* what)
 		{
 			Error error;
-			s_status = GlobalIni().Save(&error) ? std::string(what) + " - saved; applies when a game starts." :
-			                                      std::string("Could not save ") + GlobalFile;
+			if (GlobalIni().Save(&error))
+			{
+				s_status = std::string(what) + " - saved; applies when a game starts.";
+				ProbeLog("Settings: saved %s\n", GlobalFile);
+			}
+			else
+			{
+				s_status = std::string("Could not save ") + GlobalFile;
+				ProbeLog("Settings: save FAILED %s: %s\n", GlobalFile, error.GetDescription().c_str());
+			}
 		}
 
 		void ChangeOption(size_t option_index, int delta)
@@ -491,7 +500,8 @@ namespace PS4Settings
 				ProbeLog("Settings: %s has a value in settings.ini that is not in the list; ignored\n", options[i].label);
 			}
 		}
-		ProbeLog("Settings: %u value(s) applied from %s\n", applied, GlobalFile);
+		ProbeLog("Settings: %u value(s) applied from %s (%s)\n", applied, GlobalFile,
+			FileSystem::FileExists(GlobalFile) ? "file found" : "no file yet");
 	}
 
 	bool IsOpen()

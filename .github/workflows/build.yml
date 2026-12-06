@@ -64,9 +64,11 @@ jobs:
           bash ps4/vm/build-wsl.sh 2 2>&1 | tee ci-output/compile.log
           cp ps4/vm/build/{eboot.bin,vm_boot,vm_boot.oelf} ci-output/
           # (AI-assisted) PCSX2's game patch database (widescreen, no-interlacing, ...), read from
-          # /app0/resources/patches.zip. Pinned to whatever main is at build time; logged below.
+          # /app0/resources/patches.tar. libzip is stubbed on PS4, so this is an uncompressed ustar
+          # archive (one PKG file instead of ~4700 small ones). Pinned to pcsx2_patches main at build time.
           git clone --quiet --depth 1 https://github.com/PCSX2/pcsx2_patches "$RUNNER_TEMP/pcsx2_patches"
-          (cd "$RUNNER_TEMP/pcsx2_patches/patches" && ls *.pnach | zip -q -9 -@ "$GITHUB_WORKSPACE/ci-output/patches.zip")
+          (cd "$RUNNER_TEMP/pcsx2_patches/patches" && tar --format=ustar --owner=0 --group=0 --numeric-owner \
+            --mtime=@0 --sort=name -cf "$GITHUB_WORKSPACE/ci-output/patches.tar" *.pnach)
           printf 'pcsx2_patches: %s (%s files)\n' "$(git -C "$RUNNER_TEMP/pcsx2_patches" rev-parse HEAD)" \
             "$(ls "$RUNNER_TEMP/pcsx2_patches/patches" | wc -l)" >> ci-output/build-info.txt
           printf 'Commit: %s\nSDK SHA256: %s\n' "$GITHUB_SHA" "$PS4_SDK_SHA256" > ci-output/build-info.txt
@@ -80,7 +82,7 @@ jobs:
             ci-output/eboot.bin
             ci-output/vm_boot
             ci-output/vm_boot.oelf
-            ci-output/patches.zip
+            ci-output/patches.tar
             ci-output/build-info.txt
           if-no-files-found: error
           retention-days: 14

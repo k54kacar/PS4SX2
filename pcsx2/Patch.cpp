@@ -23,7 +23,10 @@
 #include "fmt/format.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <unordered_map>
 #include <span>
 #include <sstream>
 #include <type_traits>
@@ -361,6 +364,65 @@ bool Patch::ContainsPatchName(const std::vector<PatchInfo>& patches, const std::
 	}) != patches.end();
 }
 
+#ifdef PCSX2_PS4
+// (AI-assisted) libzip is stubbed on the PS4 build (ps4/compat/ZipStubs.cpp), so the bundled patch
+// database ships as an uncompressed ustar archive, resources/patches.tar (built by CI from
+// PCSX2/pcsx2_patches). The headers are indexed once; each lookup reads one member.
+// Needs proper testing on the console.
+static std::optional<std::string> ReadBundledPatchFile(const std::string& name)
+{
+	struct Entry
+	{
+		s64 offset;
+		u64 size;
+	};
+	static std::mutex s_lock;
+	static bool s_indexed = false;
+	static std::string s_path;
+	static std::unordered_map<std::string, Entry> s_entries;
+
+	std::lock_guard<std::mutex> guard(s_lock);
+	if (!s_indexed)
+	{
+		s_indexed = true;
+		s_path = Path::Combine(EmuFolders::Resources, "patches.tar");
+		auto fp = FileSystem::OpenManagedCFile(s_path.c_str(), "rb");
+		if (!fp)
+		{
+			Console.Warning(fmt::format("Patch: bundled patch archive '{}' not found.", s_path));
+			return std::nullopt;
+		}
+		char header[512];
+		s64 offset = 0;
+		while (std::fread(header, 1, sizeof(header), fp.get()) == sizeof(header) && header[0] != '\0')
+		{
+			char size_field[13] = {};
+			std::memcpy(size_field, header + 124, 12);
+			const u64 size = std::strtoull(size_field, nullptr, 8);
+			const char type = header[156];
+			offset += sizeof(header);
+			if (type == '0' || type == '\0')
+				s_entries.emplace(std::string(header, strnlen(header, 100)), Entry{offset, size});
+			offset += static_cast<s64>((size + 511) & ~static_cast<u64>(511));
+			if (FileSystem::FSeek64(fp.get(), offset, SEEK_SET) != 0)
+				break;
+		}
+		Console.WriteLn(fmt::format("Patch: {} bundled patch files indexed from '{}'.", s_entries.size(), s_path));
+	}
+
+	const auto it = s_entries.find(name);
+	if (it == s_entries.end())
+		return std::nullopt;
+	auto fp = FileSystem::OpenManagedCFile(s_path.c_str(), "rb");
+	if (!fp || FileSystem::FSeek64(fp.get(), it->second.offset, SEEK_SET) != 0)
+		return std::nullopt;
+	std::string data(static_cast<size_t>(it->second.size), '\0');
+	if (std::fread(data.data(), 1, data.size(), fp.get()) != data.size())
+		return std::nullopt;
+	return data;
+}
+#endif
+
 template <typename F>
 void Patch::EnumeratePnachFiles(const std::string_view serial, u32 crc, bool cheats, bool for_ui, const F& f)
 {
@@ -390,6 +452,20 @@ void Patch::EnumeratePnachFiles(const std::string_view serial, u32 crc, bool che
 	}
 
 	// Otherwise fall back to the zip.
+#ifdef PCSX2_PS4
+	if (cheats || unlabeled_patch_found)
+		return;
+	std::string bundled_name = GetPnachTemplate(serial, crc, true, false, false);
+	std::optional<std::string> bundled_data = ReadBundledPatchFile(bundled_name);
+	if (!bundled_data.has_value())
+	{
+		bundled_name = GetPnachTemplate(serial, crc, false, false, false);
+		bundled_data = ReadBundledPatchFile(bundled_name);
+	}
+	if (bundled_data.has_value())
+		f(std::move(bundled_name), std::move(bundled_data.value()));
+	return;
+#endif
 	if (cheats || unlabeled_patch_found || !OpenPatchesZip())
 		return;
 

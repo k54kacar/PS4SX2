@@ -75,12 +75,12 @@ foreach ($name in @('GameIndex.yaml', 'game_controller_db.txt')) {
   $packageFiles += "resources/$name"
 }
 # (AI-assisted) PCSX2 game patches (widescreen/no-interlacing switches on the Settings pages).
-$patchesZip = Join-Path $PSScriptRoot 'build/patches.zip'
-if (Test-Path -LiteralPath $patchesZip) {
-  Copy-Item -LiteralPath $patchesZip -Destination (Join-Path $packageDir 'resources/patches.zip')
-  $packageFiles += 'resources/patches.zip'
+$patchesTar = Join-Path $PSScriptRoot 'build/patches.tar'
+if (Test-Path -LiteralPath $patchesTar) {
+  Copy-Item -LiteralPath $patchesTar -Destination (Join-Path $packageDir 'resources/patches.tar')
+  $packageFiles += 'resources/patches.tar'
 } else {
-  Write-Warning 'patches.zip not found; widescreen and no-interlacing patches will be unavailable.'
+  Write-Warning 'patches.tar not found; widescreen and no-interlacing patches will be unavailable.'
 }
 # (AI-assisted) License notices for the bundled output resampler.
 New-Item -ItemType Directory -Force -Path (Join-Path $packageDir 'resources/licenses') | Out-Null
