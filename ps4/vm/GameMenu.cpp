@@ -6,6 +6,7 @@
 #include "PhysicalDisc.h"
 #include "CoverDownload.h"
 #include "ReleaseCheck.h"
+#include "SettingsPS4.h"
 #include "GameDatabase.h"
 #include "GameList.h"
 #include "CDVD/IsoFileFormats.h"
@@ -397,7 +398,7 @@ namespace PS4GameMenu
 				const char* message = view == LibraryView::Disc      ? "No disc detected" :
 				                      view == LibraryView::Recent    ? "No recent games" :
 				                      view == LibraryView::Favorites ? "No favorite games" :
-				                      view == LibraryView::Settings  ? "Settings are coming soon" :
+				                      view == LibraryView::Settings  ? "Press X to open the settings" :
 				                                                       "No games found";
 				items.push_back({message, {}, {}, false});
 			}
@@ -814,6 +815,38 @@ namespace PS4GameMenu
 			const u32 buttons = connected ? data.buttons : 0;
 			const u32 pressed = buttons & ~previous;
 			previous = buttons;
+			if (PS4Settings::IsOpen())
+			{
+				// (AI-assisted) Global settings page: all input goes to the panel until Circle.
+				u32 settings_navigation = 0;
+				if ((buttons & ORBIS_PAD_BUTTON_UP) || (connected && data.leftStick.y < 72))
+					settings_navigation = ORBIS_PAD_BUTTON_UP;
+				else if ((buttons & ORBIS_PAD_BUTTON_DOWN) || (connected && data.leftStick.y > 184))
+					settings_navigation = ORBIS_PAD_BUTTON_DOWN;
+				else if ((buttons & ORBIS_PAD_BUTTON_LEFT) || (connected && data.leftStick.x < 72))
+					settings_navigation = ORBIS_PAD_BUTTON_LEFT;
+				else if ((buttons & ORBIS_PAD_BUTTON_RIGHT) || (connected && data.leftStick.x > 184))
+					settings_navigation = ORBIS_PAD_BUTTON_RIGHT;
+				if (pressed & ORBIS_PAD_BUTTON_CIRCLE)
+				{
+					PS4Settings::HandleInput(PS4Settings::Input::Cancel);
+					status = "Settings saved. They apply when a game starts.";
+				}
+				else if (pressed & ORBIS_PAD_BUTTON_CROSS)
+					PS4Settings::HandleInput(PS4Settings::Input::Confirm);
+				else if (settings_navigation && (settings_navigation != held_direction || now >= next_repeat))
+				{
+					PS4Settings::HandleInput(settings_navigation == ORBIS_PAD_BUTTON_UP   ? PS4Settings::Input::Up :
+					                         settings_navigation == ORBIS_PAD_BUTTON_DOWN ? PS4Settings::Input::Down :
+					                         settings_navigation == ORBIS_PAD_BUTTON_LEFT ? PS4Settings::Input::Left :
+					                                                                        PS4Settings::Input::Right);
+					next_repeat = now + (settings_navigation == held_direction ? 0.10 : 0.35);
+				}
+				held_direction = settings_navigation;
+				Present(selected, status, connected, sidebar_focused, false, false);
+				Threading::Sleep(16);
+				continue;
+			}
 			if (exit_dialog_visible)
 			{
 				u32 dialog_navigation = 0;
@@ -949,6 +982,13 @@ namespace PS4GameMenu
 					Publish(items, view);
 				}
 			}
+			if ((pressed & ORBIS_PAD_BUTTON_CROSS) && view == LibraryView::Settings)
+			{
+				PS4Settings::OpenGlobal();
+				Present(selected, status, connected, sidebar_focused, false, false);
+				Threading::Sleep(16);
+				continue;
+			}
 			if (pressed & ORBIS_PAD_BUTTON_CROSS)
 			{
 				if (sidebar_focused)
@@ -968,7 +1008,7 @@ namespace PS4GameMenu
 				struct stat info{};
 				if (path.empty())
 					status = view == LibraryView::Disc     ? "Physical disc support is being prepared." :
-					         view == LibraryView::Settings ? "Settings options will be added here." :
+					         view == LibraryView::Settings ? "Press X to open the settings." :
 					                                         "No game is available in this view.";
 				else if (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0)
 					status = "File unavailable. Press Triangle to refresh the library.";
@@ -1165,12 +1205,14 @@ namespace PS4GameMenu
 			char performance_label[96];
 			std::snprintf(performance_label, sizeof(performance_label), "Performance overlay:  < %s >",
 				show_performance_overlay ? "On" : "Off");
-			const char* labels[] = {"Resume game", resolution, aspect_label, performance_label, "Return to main menu", "Exit application"};
+			const char* labels[] = {"Resume game", resolution, aspect_label, performance_label, "Game settings",
+				"Return to main menu", "Exit application"};
 			const char* descriptions[] = {
 				"Continue emulation from the current frame",
 				"Increase internal rendering quality for this session",
 				"Choose the display shape used by the GS renderer",
 				"Show or hide FPS, speed and timing indicators",
+				"Settings saved for this game only (EE cycle rate, resolution, patches...)",
 				"Close the VM and reopen the PS4SX2 game library",
 				"Close the VM and exit PS4SX2"};
 			const auto draw_option_icon = [&](unsigned row, float cx, float cy, bool selected) {
@@ -1200,6 +1242,17 @@ namespace PS4GameMenu
 				}
 				else if (row == 4)
 				{
+					// (AI-assisted) Gear: ring plus eight teeth.
+					draw->AddCircle(point(cx, cy), 9 * scale, icon_line, 20, 3 * scale);
+					for (int tooth = 0; tooth < 8; tooth++)
+					{
+						const float angle = tooth * 0.785398f;
+						draw->AddLine(point(cx + std::cos(angle) * 11, cy + std::sin(angle) * 11),
+							point(cx + std::cos(angle) * 16, cy + std::sin(angle) * 16), icon_line, 4 * scale);
+					}
+				}
+				else if (row == 5)
+				{
 					draw->AddLine(point(cx - 12, cy), point(cx + 10, cy), icon_line, 3 * scale);
 					draw->AddLine(point(cx - 12, cy), point(cx - 2, cy - 9), icon_line, 3 * scale);
 					draw->AddLine(point(cx - 12, cy), point(cx - 2, cy + 9), icon_line, 3 * scale);
@@ -1210,26 +1263,28 @@ namespace PS4GameMenu
 					draw->AddLine(point(cx + 10, cy - 12), point(cx - 10, cy + 12), icon_line, 3 * scale);
 				}
 			};
-			for (unsigned row = 0; row < 6; row++)
+			// (AI-assisted) Seven rows since "Game settings" was added.
+			for (unsigned row = 0; row < 7; row++)
 			{
-				const float y = 206.0f + row * 84.0f;
+				const float y = 206.0f + row * 78.0f;
 				const bool selected = selected_row == row;
-				draw->AddRectFilled(point(112, y), point(1808, y + 82),
+				draw->AddRectFilled(point(112, y), point(1808, y + 74),
 					selected ? IM_COL32(20, 77, 125, 255) : IM_COL32(11, 33, 52, 255), 10.0f * scale);
 				if (selected)
-					draw->AddRect(point(112, y), point(1808, y + 82), accent, 10.0f * scale, 2.0f * scale, 0);
-				draw_option_icon(row, 168, y + 41, selected);
-				draw->AddText(font, 26.0f * scale, point(226, y + 19), white, labels[row]);
-				draw->AddText(font, 16.0f * scale, point(226, y + 53), muted, descriptions[row]);
-				if (row == 1 || row == 2 || row == 3)
-					draw->AddText(font, 20.0f * scale, point(1580, y + 29), selected ? white : muted,
-						row == 1 ? "ADJUST" : (row == 2 ? "SELECT" : "TOGGLE"));
+					draw->AddRect(point(112, y), point(1808, y + 74), accent, 10.0f * scale, 2.0f * scale, 0);
+				draw_option_icon(row, 168, y + 37, selected);
+				draw->AddText(font, 26.0f * scale, point(226, y + 13), white, labels[row]);
+				draw->AddText(font, 16.0f * scale, point(226, y + 47), muted, descriptions[row]);
+				if (row >= 1 && row <= 4)
+					draw->AddText(font, 20.0f * scale, point(1580, y + 25), selected ? white : muted,
+						row == 1 ? "ADJUST" : (row == 2 ? "SELECT" : (row == 3 ? "TOGGLE" : "OPEN")));
 			}
 			char hint[128];
-			std::snprintf(hint, sizeof(hint), "Left/Right: change value   |   Resolution range: 1x-%ux", max_upscale);
-		draw->AddText(font, 17.0f * scale, point(138, 756), muted, hint);
-		draw->AddText(font, 17.0f * scale, point(138, 786), muted, "3x and above is experimental and intended for PS4 Pro only.");
-		draw->AddText(font, 17.0f * scale, point(138, 816), muted, "Up/Down: select   Left/Right: change   X: confirm   Circle: resume");
+			std::snprintf(hint, sizeof(hint),
+				"Left/Right: change value   |   Resolution range: 1x-%ux (this session; Game settings saves it)", max_upscale);
+		draw->AddText(font, 17.0f * scale, point(138, 768), muted, hint);
+		draw->AddText(font, 17.0f * scale, point(138, 798), muted, "3x and above is experimental and intended for PS4 Pro only.");
+		draw->AddText(font, 17.0f * scale, point(138, 828), muted, "Up/Down: select   Left/Right: change   X: confirm   Circle: resume");
 			image("controle_x", 1480, 904, 30, 30);
 			draw->AddText(font, 20.0f * scale, point(1524, 909), white, "Confirm");
 			image("controle_bola", 1690, 904, 30, 30);

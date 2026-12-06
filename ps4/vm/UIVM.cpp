@@ -12,6 +12,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "GameMenu.h"
+#include "SettingsPS4.h"
 #include "common/Timer.h"
 #include <algorithm>
 #include <cfloat>
@@ -281,8 +282,10 @@ namespace ImGuiManager
 	}
 	void RenderOSD()
 	{
+		// (AI-assisted) Settings page on top of the library/pause menu, notifications on top of both.
+		const bool settings_drawn = PS4Settings::Render();
 		DrawNotifications();
-		if (PS4GameMenu::Render())
+		if (PS4GameMenu::Render() || settings_drawn)
 			return;
 		// (AI-assisted) Use the GS thread's existing samples; avoid CPU/GS sharing.
 		if (!s_show_performance_hud || VMManager::GetState() != VMState::Running || PerformanceMetrics::GetFPS() <= 0.0f)

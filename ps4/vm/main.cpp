@@ -38,6 +38,7 @@
 #include "ps4/core/GSProfilePS4.h"
 #include "HostPollGate.h"
 #include "GameMenu.h"
+#include "SettingsPS4.h"
 #include "Achievements.h"
 #include "INISettingsInterface.h"
 #include "common/Error.h"
@@ -473,20 +474,71 @@ void VMHostPoll()
 	if (!s_game_menu_open)
 		return;
 
+	if (PS4Settings::IsOpen())
+	{
+		if (!chord_edge)
+		{
+			// (AI-assisted) Game settings page: Circle goes back to the pause menu.
+			if (pressed & ORBIS_PAD_BUTTON_CIRCLE)
+			{
+				PS4Settings::HandleInput(PS4Settings::Input::Cancel);
+				// Saved values may have changed the resolution or aspect ratio.
+				ReadGameResolution();
+				PublishGameMenu();
+				s_game_menu_direction = 0;
+				return;
+			}
+			if (pressed & ORBIS_PAD_BUTTON_CROSS)
+			{
+				PS4Settings::HandleInput(PS4Settings::Input::Confirm);
+				return;
+			}
+			u32 navigation = 0;
+			if (raw & ORBIS_PAD_BUTTON_UP || analog_up)
+				navigation = ORBIS_PAD_BUTTON_UP;
+			else if (raw & ORBIS_PAD_BUTTON_DOWN || analog_down)
+				navigation = ORBIS_PAD_BUTTON_DOWN;
+			else if (raw & ORBIS_PAD_BUTTON_LEFT || analog_left)
+				navigation = ORBIS_PAD_BUTTON_LEFT;
+			else if (raw & ORBIS_PAD_BUTTON_RIGHT || analog_right)
+				navigation = ORBIS_PAD_BUTTON_RIGHT;
+			if (navigation && (navigation != s_game_menu_direction || elapsed >= s_game_menu_next_repeat))
+			{
+				s_game_menu_next_repeat = elapsed + (navigation == s_game_menu_direction ? 0.12 : 0.35);
+				PS4Settings::HandleInput(navigation == ORBIS_PAD_BUTTON_UP   ? PS4Settings::Input::Up :
+				                         navigation == ORBIS_PAD_BUTTON_DOWN ? PS4Settings::Input::Down :
+				                         navigation == ORBIS_PAD_BUTTON_LEFT ? PS4Settings::Input::Left :
+				                                                               PS4Settings::Input::Right);
+			}
+			s_game_menu_direction = navigation;
+			return;
+		}
+		// L3+R3 on the settings page resumes the game directly.
+		PS4Settings::Close();
+	}
+
 	const bool cancel = (pressed & ORBIS_PAD_BUTTON_CIRCLE) != 0 || chord_edge;
 	const bool confirm = (pressed & ORBIS_PAD_BUTTON_CROSS) != 0;
+	if (confirm && s_game_menu_selection == 4 && !cancel)
+	{
+		// (AI-assisted) Game settings page; the pause panel is hidden while it is open.
+		if (PS4Settings::OpenGame())
+			PS4GameMenu::SetInGameMenu(false, 0);
+		s_game_menu_direction = 0;
+		return;
+	}
 	if (cancel || (confirm && s_game_menu_selection != 1 && s_game_menu_selection != 2 && s_game_menu_selection != 3))
 	{
 		s_game_menu_open = false;
 		s_blocked_pad_buttons |= raw;
 		PS4GameMenu::SetInGameMenu(false, 0);
-		if (!cancel && s_game_menu_selection == 4)
+		if (!cancel && s_game_menu_selection == 5)
 		{
 			s_return_to_main_menu.store(true, std::memory_order_release);
 			ProbeLog("VM stop request: return to main menu\n");
 			VMManager::SetState(VMState::Stopping);
 		}
-		else if (!cancel && s_game_menu_selection == 5)
+		else if (!cancel && s_game_menu_selection == 6)
 		{
 			ProbeLog("VM stop request: exit application\n");
 			VMManager::SetState(VMState::Stopping);
@@ -520,9 +572,9 @@ void VMHostPoll()
 		{
 			s_game_menu_next_repeat = elapsed + (navigation == s_game_menu_direction ? 0.12 : 0.35);
 			if (navigation == ORBIS_PAD_BUTTON_UP)
-				s_game_menu_selection = s_game_menu_selection == 0 ? 5 : s_game_menu_selection - 1;
+				s_game_menu_selection = s_game_menu_selection == 0 ? 6 : s_game_menu_selection - 1;
 			else if (navigation == ORBIS_PAD_BUTTON_DOWN)
-				s_game_menu_selection = (s_game_menu_selection + 1) % 6;
+				s_game_menu_selection = (s_game_menu_selection + 1) % 7;
 			else if (s_game_menu_selection == 1 || s_game_menu_selection == 2 || s_game_menu_selection == 3)
 			{
 				const int delta = navigation == ORBIS_PAD_BUTTON_LEFT ? -1 : 1;
@@ -783,6 +835,9 @@ static void* RunVM(void*)
 	settings->SetBoolValue("SPU2/Output", "OutputMuted", false);
 	ProbeLog("PS4 audio configuration: %s (stereo PCM16 48 kHz, main port, explicit 0 dB; disable with /data/PS4SX2/vm-no-audio)\n",
 		audio_enabled ? "native AudioOut with TimeStretch" : "Null by marker");
+	// (AI-assisted) Values chosen on the Settings page (/data/PS4SX2/settings.ini) replace the
+	// defaults and marker files above. Per-game files still override both.
+	PS4Settings::ApplyGlobal(*settings);
 	PrepareEmulatorFolders(*settings);
 	PS4GSProfile::enabled = access("/data/PS4SX2/vm-profile-gs", F_OK) == 0 &&
 	                        access("/data/PS4SX2/vm-no-gs-profile", F_OK) != 0;
@@ -858,6 +913,9 @@ static void* RunVM(void*)
 			return nullptr;
 		}
 	}
+	// (AI-assisted) The Settings page may have changed fast boot while the library was open.
+	fast_boot = settings->GetBoolValue("EmuCore", "EnableFastBoot", fast_boot);
+	settings->SetBoolValue("EmuCore", "EnableFastBootFastForward", fast_boot);
 	if (platform == GamePlatform::PS1)
 	{
 		// (AI-assisted) PS1DRV takes over the EE after the BIOS. Do not carry the
@@ -908,7 +966,7 @@ static void* RunVM(void*)
 		ProbeLog("Disc selection: mounting %s\n", boot.filename.c_str());
 	}
 	boot.fast_boot = fast_boot;
-	ProbeLog("Fast boot: %s (PS1 always uses full BIOS boot; PS2 override: /data/PS4SX2/vm-no-fast-boot)\n", fast_boot ? "enabled" : "disabled");
+	ProbeLog("Fast boot: %s (PS1 always uses full BIOS boot; PS2: Settings page or /data/PS4SX2/vm-no-fast-boot)\n", fast_boot ? "enabled" : "disabled");
 	Error error;
 	if (s_use_vulkan_selector)
 		PS4GameMenu::ShowLoading(45, "Initializing virtual machine...");
