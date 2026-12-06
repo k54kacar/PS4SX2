@@ -6,6 +6,15 @@
 #ifdef HAVE_PARALLEL_GS
 #include "GS/Renderers/parallel-gs/GSRendererPGS.h"
 std::unique_ptr<GSRendererPGS> g_pgs_renderer;
+#ifdef PCSX2_PS4
+#include "ps4/core/ThreadAffinityPS4.h"
+#include "common/Threading.h"
+#include <atomic>
+#include <cstring>
+#include <thread>
+void GSPGSStep(const char* step);
+static void PGSStartWatchdog();
+#endif
 #endif
 
 #include "Config.h"
@@ -288,6 +297,10 @@ static bool OpenGSRenderer(GSRendererType renderer, u8* basemem)
 		if (g_pgs_renderer->Init())
 		{
 			Console.WriteLn("paraLLEl-GS: renderer created");
+#ifdef PCSX2_PS4
+			GSPGSStep("opened");
+			PGSStartWatchdog();
+#endif
 			g_perfmon.Reset();
 			return true;
 		}
@@ -704,18 +717,69 @@ namespace
 	PGSLastImage s_pgs_last;
 } // namespace
 
+// (AI-assisted) Where the GS thread is, and a watchdog on the helper cores that reports it while the
+// first frames are slow or stuck (PKG-12 stopped before the first menu frame). Diagnostic only.
+static std::atomic<const char*> s_pgs_step{"opened"};
+static std::atomic<u64> s_pgs_step_count{0};
+static std::atomic<u64> s_pgs_presents{0};
+static std::atomic<bool> s_pgs_watchdog_started{false};
+
+void GSPGSStep(const char* step)
+{
+	s_pgs_step.store(step, std::memory_order_release);
+	s_pgs_step_count.fetch_add(1, std::memory_order_relaxed);
+}
+
+static void PGSStartWatchdog()
+{
+	if (s_pgs_watchdog_started.exchange(true))
+		return;
+	std::thread([]() {
+		PS4ThreadAffinity::ConfineCurrentThreadToHelperCores("PGS watchdog");
+		u64 last_count = ~0ull;
+		u32 same = 0;
+		for (u32 tick = 0; tick < 600; tick++)
+		{
+			Threading::Sleep(1000);
+			const char* step = s_pgs_step.load(std::memory_order_acquire);
+			const u64 count = s_pgs_step_count.load(std::memory_order_relaxed);
+			same = (count == last_count) ? same + 1 : 0;
+			last_count = count;
+			const bool stuck = same >= 3 && std::strcmp(step, "idle") != 0;
+			if (tick < 20 ? (tick % 2) == 1 : (stuck && (same == 3 || (same % 10) == 0)))
+			{
+				Console.WriteLn("paraLLEl-GS watchdog %us: GS thread at '%s'%s (steps %llu, presents %llu)", tick + 1, step,
+					stuck ? " - no progress" : "", static_cast<unsigned long long>(count),
+					static_cast<unsigned long long>(s_pgs_presents.load(std::memory_order_relaxed)));
+			}
+		}
+	}).detach();
+}
+
 static void PGSPresentLast()
 {
 	if (!g_gs_device)
 		return;
 
+	const u64 present = s_pgs_presents.load(std::memory_order_relaxed);
+	const bool log = present < 3;
+	if (log)
+		Console.WriteLn("paraLLEl-GS: present %llu begin (image %s)", static_cast<unsigned long long>(present),
+			s_pgs_last.image != VK_NULL_HANDLE ? "yes" : "no");
+
+	GSPGSStep("present: BeginPresent");
 	Host::BeginPresentFrame();
 	const GSDevice::PresentResult res = g_gs_device->BeginPresent(false);
+	if (log)
+		Console.WriteLn("paraLLEl-GS: present %llu BeginPresent=%d", static_cast<unsigned long long>(present), static_cast<int>(res));
 	if (res != GSDevice::PresentResult::OK)
 	{
 		ImGuiManager::SkipFrame();
+		GSPGSStep("idle");
+		s_pgs_presents.fetch_add(1, std::memory_order_relaxed);
 		return;
 	}
+	GSPGSStep("present: draw image");
 
 	if (s_pgs_last.image != VK_NULL_HANDLE && s_pgs_last.width && s_pgs_last.height)
 	{
@@ -742,10 +806,17 @@ static void PGSPresentLast()
 		}
 	}
 
+	GSPGSStep("present: menu and OSD");
 	FullscreenUI::Render();
 	ImGuiManager::RenderOSD();
+	GSPGSStep("present: EndPresent");
 	g_gs_device->EndPresent();
+	GSPGSStep("present: NewFrame");
 	ImGuiManager::NewFrame();
+	GSPGSStep("idle");
+	if (log)
+		Console.WriteLn("paraLLEl-GS: present %llu done", static_cast<unsigned long long>(present));
+	s_pgs_presents.fetch_add(1, std::memory_order_relaxed);
 }
 
 void GSPGSPresentImage(VkImage image, u32 width, u32 height, VkFormat format, float aspect)

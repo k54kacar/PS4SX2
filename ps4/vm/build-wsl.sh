@@ -28,6 +28,9 @@ if [ "${PCSX2_VM_PGS:-OFF}" = "ON" ]; then
     git -C "$pgs_src" checkout -q FETCH_HEAD
     git -C "$pgs_src" submodule update -q --init --recursive --depth 1
   fi
+  # PS4 hooks for the shader precompilation threads (ps4/vm/pgs-ps4.patch); reapplied on a clean tree.
+  git -C "$pgs_src" checkout -q -- .
+  git -C "$pgs_src" apply "$stage/ps4/vm/pgs-ps4.patch"
   cmake -S "$pgs_src" -B "$pgs_build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$stage/ps4/toolchain/ps4-love-modern.cmake" \
     -DCMAKE_BUILD_TYPE=Release \

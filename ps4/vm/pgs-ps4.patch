@@ -1,0 +1,44 @@
+diff --git a/gs/gs_renderer.cpp b/gs/gs_renderer.cpp
+index dbe032d..2c595ec 100644
+--- a/gs/gs_renderer.cpp
++++ b/gs/gs_renderer.cpp
+@@ -13,6 +13,13 @@
+ #include "thread_id.hpp"
+ #include "gs_util.hpp"
+ #include "thread_name.hpp"
++
++// PS4SX2 (Phoenix fork, AI-assisted): optional hooks for the shader precompilation threads. On the PS4 a new
++// thread inherits the creating thread's core mask, so threads started on the GS thread all share its core.
++// The emulator defines these to choose the thread count and to move each thread to the helper cores at a
++// low priority. Weak, so other builds are unchanged.
++extern "C" __attribute__((weak)) unsigned pgs_ps4_compile_thread_count(unsigned suggested);
++extern "C" __attribute__((weak)) void pgs_ps4_compile_thread_start();
+ #include <utility>
+ #include <algorithm>
+ #include <cmath>
+@@ -725,18 +732,22 @@ void GSRenderer::kick_compilation_tasks()
+ 	}
+ 
+ 	size_t num_tasks = tasks.size();
+-	size_t target_threads = (std::thread::hardware_concurrency() + 1) / 2;
+-	size_t tasks_per_thread = num_tasks / target_threads;
++	size_t target_threads = std::max<size_t>(1, (std::thread::hardware_concurrency() + 1) / 2);
++	if (pgs_ps4_compile_thread_count)
++		target_threads = std::max<size_t>(1, pgs_ps4_compile_thread_count(unsigned(target_threads)));
++	size_t tasks_per_thread = (num_tasks + target_threads - 1) / target_threads;
+ 
+ 	for (size_t thread_index = 0; thread_index < target_threads; thread_index++)
+ 	{
+ 		std::vector<Vulkan::DeferredPipelineCompile> deferred(
+-			tasks.data() + thread_index * tasks_per_thread,
++			tasks.data() + std::min<size_t>(thread_index * tasks_per_thread, tasks.size()),
+ 			tasks.data() + std::min<size_t>((thread_index + 1) * tasks_per_thread, tasks.size())
+ 		);
+ 
+ 		auto async_task = std::async(std::launch::async, [this, moved_tasks = std::move(deferred)]()
+ 		{
++			if (pgs_ps4_compile_thread_start)
++				pgs_ps4_compile_thread_start();
+ 			// Just shuts up warnings.
+ 			Util::register_thread_index(0);
+ 			for (auto &task: moved_tasks)

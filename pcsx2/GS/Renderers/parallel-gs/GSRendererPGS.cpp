@@ -43,6 +43,30 @@ void GSPGSPresentImage(VkImage image, u32 width, u32 height, VkFormat format, fl
 #include <mutex>
 #include <unordered_set>
 #include <unistd.h>
+#include <orbis/libkernel.h>
+#include "ps4/core/ThreadAffinityPS4.h"
+
+// GS.cpp: where the GS thread is, for the paraLLEl-GS watchdog.
+void GSPGSStep(const char* step);
+
+// (AI-assisted) Hooks called by paraLLEl-GS's shader precompilation (ps4/vm/pgs-ps4.patch). Those threads
+// are created on the GS thread and would inherit its single core (4): there they kept the GS thread from
+// running, and the first menu frame never came (PKG-12). They now move to the helper cores at the lowest
+// priority. Precompilation is off unless the marker vm-pgs-precompile exists. Needs proper testing.
+extern "C" unsigned pgs_ps4_compile_thread_count(unsigned suggested)
+{
+	(void)suggested;
+	return 2;
+}
+
+extern "C" void pgs_ps4_compile_thread_start()
+{
+	PS4ThreadAffinity::ConfineCurrentThreadToHelperCores("PGS compile");
+	const int res = scePthreadSetprio(scePthreadSelf(), 767);
+	int prio = 0;
+	scePthreadGetprio(scePthreadSelf(), &prio);
+	Console.WriteLn("paraLLEl-GS: precompile thread on helper cores, priority %d (set result 0x%x)", prio, res);
+}
 
 namespace
 {
@@ -584,6 +608,13 @@ bool GSRendererPGS::Init()
 
 	opts.dynamic_super_sampling = true;
 	opts.super_sampled_textures = GSConfig.PGSSuperSampleTextures != 0;
+#ifdef PCSX2_PS4
+	// paraLLEl-GS reads this in GSRenderer::init (kick_compilation_tasks).
+	const bool precompile = (access("/data/PS4SX2/vm-pgs-precompile", F_OK) == 0);
+	setenv("PGS_SKIP_COMPILATION_TASKS", precompile ? "0" : "1", 1);
+	Console.WriteLn("paraLLEl-GS: shader precompilation %s", precompile ?
+		"on, 2 threads on the helper cores (vm-pgs-precompile)" : "off, shaders are compiled when first needed");
+#endif
 	if (!iface.init(&get_device(), opts))
 	{
 		Console.Error("paraLLEl-GS: GSInterface init failed (driver requirements?)");
@@ -848,6 +879,9 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 			dump_frames--;
 	}
 
+#ifdef PCSX2_PS4
+	GSPGSStep("vsync: GS work and scanout");
+#endif
 	iface.flush();
 	iface.get_priv_register_state() = *priv;
 
@@ -896,6 +930,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 		}
 
 		Device &dev = get_device();
+		GSPGSStep("vsync: flush_frame");
 		dev.flush_frame();
 
 		static u32 s_logged_frames = 0;
@@ -926,7 +961,9 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 			GSPGSPresentImage(VK_NULL_HANDLE, 0, 0, VK_FORMAT_UNDEFINED, 0.0f);
 		}
 
+		GSPGSStep("vsync: next_frame_context");
 		dev.next_frame_context();
+		GSPGSStep("idle");
 		PerformanceMetrics::Update(registers_written, stats.num_render_passes != 0, false);
 		return;
 	}
