@@ -43,6 +43,7 @@ void GSPGSPresentImage(VkImage image, u32 width, u32 height, VkFormat format, fl
 #include <mutex>
 #include <unordered_set>
 #include <unistd.h>
+#include <xmmintrin.h>
 #include <orbis/libkernel.h>
 #include "ps4/core/ThreadAffinityPS4.h"
 
@@ -182,6 +183,10 @@ namespace
 			}
 		}
 
+		// paraLLEl-GS fills mapped buffers with plain or streaming stores (memcpy); on the PS4 that memory is
+		// write-combined, so make sure every store has left the CPU before the GPU may read it (GSDeviceVK
+		// does the same before its submissions).
+		_mm_sfence();
 		const VkResult res = hook.real_submit2(queue, static_cast<u32>(infos.size()), infos.data(), fence);
 
 		const u64 n = ++hook.submits;
@@ -545,7 +550,10 @@ bool GSRendererPGS::InitPS4()
 	ps4_context->set_application_info(&share.app_info);
 	ps4_context->set_num_thread_indices(1);
 
-	const ContextCreationFlags flags = CONTEXT_CREATION_ENABLE_PUSH_DESCRIPTOR_BIT;
+	// Post-mortem: breadcrumbs (buffer markers) if GSDeviceVK enabled VK_AMD_buffer_marker, see GSDeviceVK.cpp.
+	const ContextCreationFlags flags = CONTEXT_CREATION_ENABLE_PUSH_DESCRIPTOR_BIT |
+	                                   (access("/data/PS4SX2/vm-pgs-no-breadcrumbs", F_OK) != 0 ?
+	                                           CONTEXT_CREATION_ENABLE_POST_MORTEM_BIT : 0);
 	const bool instance_ok = ps4_context->init_instance(nullptr, 0, flags);
 	const bool device_ok = instance_ok && ps4_context->init_device(share.physical_device, VK_NULL_HANDLE, nullptr, 0, flags);
 

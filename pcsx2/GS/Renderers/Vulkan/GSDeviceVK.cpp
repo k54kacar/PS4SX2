@@ -582,6 +582,17 @@ bool GSDeviceVK::SelectDeviceExtensions(ExtensionList* extension_list, bool enab
 
 	m_optional_extensions.vk_ext_fragment_shader_interlock = SupportsExtension(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, false);
 
+#ifdef PS4SX2_HAVE_PGS
+	// (AI-assisted) paraLLEl-GS GPU-hang diagnostics: with this extension Granite writes a buffer marker
+	// around each dispatch (breadcrumbs), and the PS4 driver's gpu-hang.txt lists which of those writes
+	// the GPU did, so a hang points at one shader. Off with the marker vm-pgs-no-breadcrumbs.
+	if (PGSSharesDevice() && access("/data/PS4SX2/vm-pgs-no-breadcrumbs", F_OK) != 0)
+	{
+		const bool markers = SupportsExtension(VK_AMD_BUFFER_MARKER_EXTENSION_NAME, false);
+		Console.WriteLn("PGS share: VK_AMD_buffer_marker %s", markers ? "enabled (breadcrumbs)" : "not supported");
+	}
+#endif
+
 	return true;
 }
 
