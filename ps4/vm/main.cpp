@@ -38,6 +38,9 @@
 #include "ps4/core/GSProfilePS4.h"
 #include "HostPollGate.h"
 #include "GameMenu.h"
+#include "Achievements.h"
+#include "INISettingsInterface.h"
+#include "common/Error.h"
 #include "SessionLogs.h"
 #include "ps4/core/WorkerProfilePS4.h"
 
@@ -587,6 +590,69 @@ static void PrepareEmulatorFolders(SettingsInterface& settings)
 			ProbeLog("Emulator directory FAILED: %s: %s\n", path, error.GetDescription().c_str());
 	}
 }
+// (AI-assisted) RetroAchievements. Phoenix keeps its settings in memory, so the achievement settings and
+// the login token live in /data/PS4SX2/retroachievements.ini, which is also the secrets layer (PCSX2 stores
+// the token there itself). Only the [Achievements] section belongs in that file:
+//   [Achievements]
+//   Enabled = true
+//   Username = <RetroAchievements user name>
+//   Password = <password>        (only once: the first start logs in, saves Token and removes Password)
+//   ChallengeMode = false        (hardcore mode: no save states, no slow motion)
+// Needs proper testing on the console.
+static INISettingsInterface* s_retroachievements_ini = nullptr;
+static constexpr const char* RetroAchievementsIni = "/data/PS4SX2/retroachievements.ini";
+
+static void ConfigureRetroAchievements(SettingsInterface& settings)
+{
+	INISettingsInterface* const ini = s_retroachievements_ini;
+	const bool enabled = ini && ini->GetBoolValue("Achievements", "Enabled", false);
+	settings.SetBoolValue("Achievements", "Enabled", enabled);
+	if (!enabled)
+	{
+		ProbeLog("RetroAchievements: off (turn on with Enabled = true in %s)\n", RetroAchievementsIni);
+		return;
+	}
+
+	const std::string username = ini->GetStringValue("Achievements", "Username", "");
+	const bool hardcore = ini->GetBoolValue("Achievements", "ChallengeMode", false);
+	settings.SetStringValue("Achievements", "Username", username.c_str());
+	settings.SetBoolValue("Achievements", "ChallengeMode", hardcore);
+	// No sound player and no in-game overlay drawing on this port yet; notifications are drawn by UIVM.cpp.
+	settings.SetBoolValue("Achievements", "SoundEffects", false);
+	settings.SetBoolValue("Achievements", "Overlays", false);
+	settings.SetBoolValue("Achievements", "LBOverlays", false);
+
+	const std::string password = ini->GetStringValue("Achievements", "Password", "");
+	if (!password.empty())
+	{
+		if (username.empty())
+		{
+			ProbeLog("RetroAchievements: Password is set but Username is empty in %s\n", RetroAchievementsIni);
+		}
+		else
+		{
+			ProbeLog("RetroAchievements: logging in as %s ...\n", username.c_str());
+			Error error;
+			if (Achievements::Login(username.c_str(), password.c_str(), &error))
+			{
+				// Achievements::Login saved Token in this file; the password is no longer needed.
+				ini->DeleteValue("Achievements", "Password");
+				ini->Save();
+				ProbeLog("RetroAchievements: logged in as %s, token saved, password removed from the ini\n", username.c_str());
+			}
+			else
+			{
+				ProbeLog("RetroAchievements: login failed: %s (check name, password, network and the PS4 date/time)\n",
+					error.GetDescription().c_str());
+			}
+		}
+	}
+
+	const bool has_token = !ini->GetStringValue("Achievements", "Token", "").empty();
+	ProbeLog("RetroAchievements: on for %s, hardcore %s, token %s\n", username.empty() ? "(no user name)" : username.c_str(),
+		hardcore ? "on" : "off", has_token ? "present" : "missing (add Password once)");
+}
+
 
 static void* RunVM(void*)
 {
@@ -600,10 +666,13 @@ static void* RunVM(void*)
 		PS4IPUProfile::s_sampling.enabled ? "enabled by opt-in marker with inclusive access sampling 1/1024" : "disabled for performance",
 		PS4IPUProfile::SAMPLE_WEIGHT);
 	static MemorySettingsInterface settings_storage;
-	static MemorySettingsInterface secrets_storage;
+	// (AI-assisted) The secrets layer is the RetroAchievements file (see ConfigureRetroAchievements).
+	static INISettingsInterface retroachievements_ini(RetroAchievementsIni);
+	retroachievements_ini.Load();
+	s_retroachievements_ini = &retroachievements_ini;
 	auto* settings = &settings_storage;
 	Host::Internal::SetBaseSettingsLayer(settings);
-	Host::Internal::SetSecretsSettingsLayer(&secrets_storage);
+	Host::Internal::SetSecretsSettingsLayer(&retroachievements_ini);
 	VMManager::SetDefaultSettings(*settings, true, true, false, false, false);
 	// (AI-assisted) Fase 1: EE is 30-38ms bottleneck on Jaguar (Speed 48-55% in GTA/GoW FMV, GPU 1-2ms).
 	// Default to mild underclock (-1 = 75% cycles) for headroom; exact cycle accuracy costs ~25%
@@ -690,7 +759,7 @@ static void* RunVM(void*)
 	settings->SetBoolValue("EmuCore/CPU/Recompiler", "EnableFastmem", false);
 #endif
 #endif
-	settings->SetBoolValue("Achievements", "Enabled", false);
+	ConfigureRetroAchievements(*settings);
 	// (AI-assisted) Both library and VM poll scePad directly on PS4.
 	settings->SetBoolValue("InputSources", "SDL", false);
 	// (AI-assisted) The Orbis Cubeb slot routes to native PS4 AudioOut.

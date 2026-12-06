@@ -9,6 +9,9 @@
 
 // Shared native HTTPS path used by covers and the release checker. Keeping one
 // SceHttp context avoids reinitializing SceNet/SceSsl when both run together.
+// The one SceHttp context of the process (negative on failure).
+int PS4HttpContext();
+
 namespace PS4CoverHttp
 {
 	bool Get(const std::string& url, const char* user_agent, std::vector<unsigned char>& bytes,

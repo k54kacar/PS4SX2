@@ -12,9 +12,13 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "GameMenu.h"
+#include "common/Timer.h"
 #include <algorithm>
 #include <cfloat>
 #include <cstdio>
+#include <deque>
+#include <mutex>
+#include <string>
 #include <unistd.h>
 
 extern void ProbeLog(const char* format, ...);
@@ -97,6 +101,80 @@ namespace FullscreenUI
 		return TinyString();
 	}
 } // namespace FullscreenUI
+
+// (AI-assisted) Notifications (RetroAchievements: login, game, unlocks, leaderboards). PCSX2's
+// Achievements.cpp queues them through ImGuiFullscreen::AddNotification on the CPU thread; they are
+// drawn top right by RenderOSD on the GS thread, over the game and over the menu. Text only for now
+// (no badge images). Needs proper testing on the console.
+namespace
+{
+	struct OSDNotification
+	{
+		std::string key;
+		std::string title;
+		std::string message;
+		float duration;
+		Common::Timer::Value start;
+	};
+	std::mutex s_notification_lock;
+	std::deque<OSDNotification> s_notifications;
+
+	void DrawNotifications()
+	{
+		std::lock_guard<std::mutex> lock(s_notification_lock);
+		if (s_notifications.empty())
+			return;
+
+		const ImVec2 display = ImGui::GetIO().DisplaySize;
+		if (display.x <= 0.0f || display.y <= 0.0f)
+			return;
+		const float scale = std::min(display.x / 1920.0f, display.y / 1080.0f);
+		ImFont* font = ImGui::GetFont();
+		const float title_size = 26.0f * scale;
+		const float text_size = 21.0f * scale;
+		const float padding = 14.0f * scale;
+		const float width = 560.0f * scale;
+		const float margin = 28.0f * scale;
+		ImDrawList* draw = ImGui::GetForegroundDrawList();
+
+		const Common::Timer::Value now = Common::Timer::GetCurrentValue();
+		float y = margin + 70.0f * scale; // below the performance bar
+		unsigned shown = 0;
+		for (auto it = s_notifications.begin(); it != s_notifications.end();)
+		{
+			const float age = static_cast<float>(Common::Timer::ConvertValueToSeconds(now - it->start));
+			if (age >= it->duration)
+			{
+				it = s_notifications.erase(it);
+				continue;
+			}
+			if (shown++ >= 4)
+				break;
+
+			const float fade = std::clamp(std::min(age / 0.25f, (it->duration - age) / 0.5f), 0.0f, 1.0f);
+			const int alpha = static_cast<int>(fade * 255.0f);
+			const float wrap = width - 2.0f * padding;
+			const ImVec2 title_extent = font->CalcTextSizeA(title_size, FLT_MAX, wrap, it->title.c_str());
+			const ImVec2 text_extent = it->message.empty() ? ImVec2(0.0f, 0.0f) :
+				font->CalcTextSizeA(text_size, FLT_MAX, wrap, it->message.c_str());
+			const float height = padding * 2.0f + title_extent.y + (it->message.empty() ? 0.0f : 6.0f * scale + text_extent.y);
+			const float x = display.x - margin - width;
+
+			draw->AddRectFilled(ImVec2(x, y), ImVec2(x + width, y + height), IM_COL32(4, 13, 24, alpha * 220 / 255), 10.0f * scale);
+			draw->AddRectFilled(ImVec2(x, y), ImVec2(x + 6.0f * scale, y + height), IM_COL32(255, 209, 102, alpha), 10.0f * scale,
+				ImDrawFlags_RoundCornersLeft);
+			draw->AddText(font, title_size, ImVec2(x + padding + 6.0f * scale, y + padding), IM_COL32(255, 209, 102, alpha),
+				it->title.c_str(), nullptr, wrap);
+			if (!it->message.empty())
+			{
+				draw->AddText(font, text_size, ImVec2(x + padding + 6.0f * scale, y + padding + title_extent.y + 6.0f * scale),
+					IM_COL32(223, 232, 245, alpha), it->message.c_str(), nullptr, wrap);
+			}
+			y += height + 10.0f * scale;
+			++it;
+		}
+	}
+} // namespace
 
 namespace ImGuiManager
 {
@@ -201,6 +279,7 @@ namespace ImGuiManager
 	}
 	void RenderOSD()
 	{
+		DrawNotifications();
 		if (PS4GameMenu::Render())
 			return;
 		// (AI-assisted) Use the GS thread's existing samples; avoid CPU/GS sharing.
@@ -337,13 +416,23 @@ namespace ImGuiFullscreen
 	{
 		(void)str_id;
 	}
-	void AddNotification(std::string title, float duration, std::string message, std::string key, std::string text)
+	void AddNotification(std::string key, float duration, std::string title, std::string text, std::string image_path)
 	{
-		(void)title;
-		(void)duration;
-		(void)message;
-		(void)key;
-		(void)text;
+		// (AI-assisted) See DrawNotifications above. A notification with the same key replaces the older one.
+		// Badge images (image_path) are not drawn yet.
+		(void)image_path;
+		ProbeLog("Notification: %s%s%s\n", title.c_str(), text.empty() ? "" : " | ", text.c_str());
+		std::lock_guard<std::mutex> lock(s_notification_lock);
+		if (!key.empty())
+		{
+			s_notifications.erase(std::remove_if(s_notifications.begin(), s_notifications.end(),
+									  [&key](const OSDNotification& n) { return n.key == key; }),
+				s_notifications.end());
+		}
+		s_notifications.push_back({std::move(key), std::move(title), std::move(text), std::max(duration, 1.0f),
+			Common::Timer::GetCurrentValue()});
+		while (s_notifications.size() > 8)
+			s_notifications.pop_front();
 	}
 	bool InvalidateCachedTexture(const std::string& name)
 	{

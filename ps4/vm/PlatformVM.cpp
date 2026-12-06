@@ -164,7 +164,7 @@ namespace InputManager
 	std::optional<u32> ConvertHostKeyboardStringToCode(std::string_view) { return std::nullopt; }
 	std::optional<std::string> ConvertHostKeyboardCodeToString(u32) { return std::nullopt; }
 } // namespace InputManager
-std::unique_ptr<HTTPDownloader> HTTPDownloader::Create(std::string) { return nullptr; }
+// HTTPDownloader::Create: ps4/vm/HTTPDownloaderPS4.cpp (native SceHttp).
 namespace ImGuiManager
 {
 	float GetGlobalScale() { return 1.0f; }

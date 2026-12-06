@@ -19,38 +19,45 @@ extern void ProbeLog(const char* format, ...);
 extern "C" int CoverHttpRecvTimeout(int, unsigned int) __asm__("sceHttpSetRecvTimeOut");
 extern "C" int CoverHttpAutoRedirect(int, int) __asm__("sceHttpSetAutoRedirect");
 
+// (AI-assisted) Process-wide SceHttp context, shared by the covers, the release check and the
+// RetroAchievements downloader (HTTPDownloaderPS4.cpp): SceNet/SceSsl/SceHttp are initialized once.
+int PS4HttpContext()
+{
+	// Process-owned contexts, shared by the single sequential menu downloader.
+	// Avoid repeated global init/term while other PS4 services are active.
+	static const int context = [] {
+		for (const auto module : {ORBIS_SYSMODULE_INTERNAL_NET, ORBIS_SYSMODULE_INTERNAL_NETCTL,
+				 ORBIS_SYSMODULE_INTERNAL_SSL, ORBIS_SYSMODULE_INTERNAL_HTTP})
+		{
+			const int rc = sceSysmoduleLoadModuleInternal(module);
+			ProbeLog("Disc cover: native module=%#x load=%#x\n", module, rc);
+			if (rc < 0)
+				return -1;
+		}
+		const int net = sceNetInit();
+		const int ctl = sceNetCtlInit();
+		ProbeLog("Disc cover: native net=%#x netctl=%#x\n", net, ctl);
+		const int pool = sceNetPoolCreate("PS4SX2 covers", 1024 * 1024, 0);
+		ProbeLog("Disc cover: native pool=%#x\n", pool);
+		if (pool < 0)
+			return -1;
+		const int ssl = sceSslInit(1024 * 1024);
+		ProbeLog("Disc cover: native ssl=%#x\n", ssl);
+		if (ssl < 0)
+			return -1;
+		const int http = sceHttpInit(pool, ssl, 1024 * 1024);
+		ProbeLog("Disc cover: native http=%#x\n", http);
+		return http;
+	}();
+	return context;
+}
+
 namespace
 {
 	constexpr size_t MaxBytes = 4 * 1024 * 1024;
 	int HttpContext()
 	{
-		// Process-owned contexts, shared by the single sequential menu downloader.
-		// Avoid repeated global init/term while other PS4 services are active.
-		static const int context = [] {
-			for (const auto module : {ORBIS_SYSMODULE_INTERNAL_NET, ORBIS_SYSMODULE_INTERNAL_NETCTL,
-					 ORBIS_SYSMODULE_INTERNAL_SSL, ORBIS_SYSMODULE_INTERNAL_HTTP})
-			{
-				const int rc = sceSysmoduleLoadModuleInternal(module);
-				ProbeLog("Disc cover: native module=%#x load=%#x\n", module, rc);
-				if (rc < 0)
-					return -1;
-			}
-			const int net = sceNetInit();
-			const int ctl = sceNetCtlInit();
-			ProbeLog("Disc cover: native net=%#x netctl=%#x\n", net, ctl);
-			const int pool = sceNetPoolCreate("PS4SX2 covers", 1024 * 1024, 0);
-			ProbeLog("Disc cover: native pool=%#x\n", pool);
-			if (pool < 0)
-				return -1;
-			const int ssl = sceSslInit(1024 * 1024);
-			ProbeLog("Disc cover: native ssl=%#x\n", ssl);
-			if (ssl < 0)
-				return -1;
-			const int http = sceHttpInit(pool, ssl, 1024 * 1024);
-			ProbeLog("Disc cover: native http=%#x\n", http);
-			return http;
-		}();
-		return context;
+		return PS4HttpContext();
 	}
 	struct Request
 	{
