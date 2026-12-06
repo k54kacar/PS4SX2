@@ -172,9 +172,16 @@ void Host::OnGameChanged(const std::string& title, const std::string&, const std
 	Console.WriteLn("Game changed: %s", title.c_str());
 }
 
-std::string Host::TranslatePluralToString(const char*, const char*, const char*, int)
+std::string Host::TranslatePluralToString(const char*, const char* msg, const char*, int count)
 {
-	return "";
+	// (AI-assisted) No translations on this port: return the English text with Qt's %n plural
+	// placeholder filled in, as the Qt frontend does. It returned "" before, which left the
+	// RetroAchievements game summary as ", ." on screen.
+	std::string result(msg ? msg : "");
+	const std::string number = std::to_string(count);
+	for (size_t pos = result.find("%n"); pos != std::string::npos; pos = result.find("%n", pos + number.size()))
+		result.replace(pos, 2, number);
+	return result;
 }
 
 bool Host::InBatchMode()
