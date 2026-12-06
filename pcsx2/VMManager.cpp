@@ -67,6 +67,8 @@
 #include "cpuinfo.h"
 #if !defined(PCSX2_PS4)
 #include "discord_rpc.h"
+#else
+#include "ps4/vm/SmbPS4.h"
 #endif
 #include "fmt/format.h"
 
@@ -1449,6 +1451,10 @@ VMBootResult VMManager::Initialize(const VMBootParameters& boot_params, Error* e
 	if (boot_params.source_type.has_value())
 	{
 		if (boot_params.source_type.value() == CDVD_SourceType::Iso &&
+#ifdef PCSX2_PS4
+			// (AI-assisted) Network games (smb://) are checked when the reader opens them.
+			!PS4Smb::IsSmbPath(boot_params.filename) &&
+#endif
 			!FileSystem::FileExists(boot_params.filename.c_str()))
 		{
 			Error::SetStringFmt(error,

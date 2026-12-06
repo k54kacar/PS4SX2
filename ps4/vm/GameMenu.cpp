@@ -7,6 +7,8 @@
 #include "CoverDownload.h"
 #include "ReleaseCheck.h"
 #include "SettingsPS4.h"
+#include "SmbPS4.h"
+#include "ps4/core/ThreadAffinityPS4.h"
 #include "GameDatabase.h"
 #include "GameList.h"
 #include "CDVD/IsoFileFormats.h"
@@ -76,6 +78,7 @@ namespace PS4GameMenu
 			bool favorite = false;
 			std::string serial;
 			GamePlatform platform = GamePlatform::Unknown;
+			bool network = false; // (AI-assisted) game on the SMB share (smb:// path)
 		};
 		struct CoverTexture
 		{
@@ -114,6 +117,48 @@ namespace PS4GameMenu
 			}
 			~DiscProbe() { if (active) pthread_join(thread, nullptr); }
 		};
+		// (AI-assisted) Lists the SMB share (SmbPS4.cpp) on a detached worker. Static storage, so the
+		// worker may outlive Select() when the user starts a game while the server is still answering.
+		struct NetworkScan
+		{
+			std::atomic<bool> active{false};
+			std::atomic<bool> done{false};
+			PS4Smb::ScanResult result;
+			bool Start()
+			{
+				if (active.load(std::memory_order_acquire))
+					return false;
+				done.store(false, std::memory_order_relaxed);
+				pthread_attr_t attr;
+				pthread_attr_init(&attr);
+				pthread_attr_setstacksize(&attr, 1024 * 1024);
+				pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+				pthread_t thread{};
+				active.store(true, std::memory_order_release);
+				const int rc = pthread_create(&thread, &attr, [](void* context) -> void* {
+					PS4ThreadAffinity::ConfineCurrentThreadToHelperCores("PS4 SMB scan");
+					auto* scan = static_cast<NetworkScan*>(context);
+					scan->result = PS4Smb::Scan();
+					scan->done.store(true, std::memory_order_release);
+					return nullptr;
+				}, this);
+				pthread_attr_destroy(&attr);
+				if (rc != 0)
+				{
+					active.store(false, std::memory_order_release);
+					ProbeLog("Game menu: network scan thread failed (%d)\n", rc);
+				}
+				return rc == 0;
+			}
+			bool Collect()
+			{
+				if (!active.load(std::memory_order_acquire) || !done.load(std::memory_order_acquire))
+					return false;
+				active.store(false, std::memory_order_release);
+				return true;
+			}
+		};
+		NetworkScan s_network_scan;
 		struct UiImage
 		{
 			std::string name;
@@ -674,6 +719,30 @@ namespace PS4GameMenu
 		// launcher remains usable while DNS/HTTPS is in progress.
 		PS4Release::Start();
 		auto library = Scan();
+		// (AI-assisted) Games on the SMB share join the library when the background listing finishes.
+		std::vector<PS4Smb::Game> network_games;
+		std::string network_status;
+		const auto append_network_games = [&]() {
+			library.erase(std::remove_if(library.begin(), library.end(), [](const Item& item) { return item.network; }),
+				library.end());
+			for (const PS4Smb::Game& game : network_games)
+			{
+				Item item;
+				item.name = game.title;
+				item.path = game.path;
+				item.serial = game.serial;
+				item.platform = GamePlatform::PS2;
+				item.network = true;
+				item.cover = LoadCover(game.file);
+				if (!item.cover)
+					item.cover = LoadCover(game.title + ".iso");
+				if (!item.cover && !item.serial.empty())
+					item.cover = LoadCover(item.serial + ".iso");
+				library.push_back(std::move(item));
+			}
+			std::stable_sort(library.begin(), library.end(), [](const Item& a, const Item& b) { return a.name < b.name; });
+		};
+		s_network_scan.Start();
 		auto favorites = LoadPathList(FavoritesFile);
 		auto recent = LoadPathList(RecentFile);
 		LibraryView view = LibraryView::Library;
@@ -743,6 +812,28 @@ namespace PS4GameMenu
 			// login notification here instead of only after a game starts). Nothing happens when it is off.
 			Achievements::IdleUpdate();
 			const double now = timer.GetTimeSeconds();
+			if (s_network_scan.Collect())
+			{
+				const PS4Smb::ScanResult& network = s_network_scan.result;
+				if (network.enabled)
+				{
+					network_games = network.games;
+					network_status = network.error.empty() ?
+					                     "Network: " + std::to_string(network_games.size()) + " game(s) on " + network.location :
+					                     "Network " + network.location + ": " + network.error;
+					const std::string old_path = items.empty() ? std::string() : items[selected].path;
+					append_network_games();
+					library_cover_index = 0;
+					items = BuildView(library, view, favorites, recent);
+					const auto old_item = std::find_if(items.begin(), items.end(), [&](const Item& item) { return item.path == old_path; });
+					selected = old_item == items.end() ? std::min(selected, items.size() - 1) : static_cast<size_t>(old_item - items.begin());
+					Publish(items, view);
+					pump_library_cover();
+					if (view == LibraryView::Library && status.empty())
+						status = network_status;
+					ProbeLog("Game menu: %s\n", network_status.c_str());
+				}
+			}
 			if (library_cover.Collect())
 			{
 				for (Item& item : library)
@@ -895,6 +986,8 @@ namespace PS4GameMenu
 			{
 				const std::string old_path = items[selected].path;
 				library = Scan();
+				append_network_games();
+				s_network_scan.Start();
 				library_cover_index = 0;
 				items = BuildView(library, view, favorites, recent);
 				pump_library_cover();
@@ -1010,12 +1103,14 @@ namespace PS4GameMenu
 					status = view == LibraryView::Disc     ? "Physical disc support is being prepared." :
 					         view == LibraryView::Settings ? "Press X to open the settings." :
 					                                         "No game is available in this view.";
-				else if (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0)
+				else if (!PS4Smb::IsSmbPath(path) && (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0))
 					status = "File unavailable. Press Triangle to refresh the library.";
 				else
 				{
 					// (AI-assisted) Keep an unreadable/unsupported image in the launcher
 					// with an error, instead of tearing down the UI and exiting the app.
+					if (PS4Smb::IsSmbPath(path))
+						Present(selected, "Connecting to the network share...", connected, false, false, false);
 					InputIsoFile image;
 					Error image_error;
 					if (!image.Open(path, &image_error))
@@ -1452,6 +1547,12 @@ namespace PS4GameMenu
 					draw->AddLine(point(x + 2, y + 80 + stripe * 66), point(x + card_w - 2, y + 42 + stripe * 66), IM_COL32(139, 207, 255, 30), 2.0f * scale);
 				draw->AddCircleFilled(point(x + card_w * 0.5f, y + card_h * 0.5f), 46 * scale,
 					focused ? IM_COL32(56, 151, 224, 235) : IM_COL32(35, 98, 143, 225), 48);
+			}
+			if (s_items[index].network)
+			{
+				// (AI-assisted) Game on the SMB share.
+				fill(x + 10, y + 10, 58, 28, IM_COL32(3, 15, 28, 225), 8);
+				text(x + 19, y + 31, 18, accent, "LAN");
 			}
 			if (s_items[index].favorite)
 			{

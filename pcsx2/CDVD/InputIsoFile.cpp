@@ -18,6 +18,10 @@
 
 #include "fmt/format.h"
 
+#ifdef PCSX2_PS4
+#include "ps4/vm/SmbPS4.h"
+#endif
+
 #include <chrono>
 #include <cstdio>
 
@@ -42,6 +46,11 @@ static const char* nameFromType(int type)
 
 static std::unique_ptr<ThreadedFileReader> GetFileReader(const std::string& path)
 {
+#ifdef PCSX2_PS4
+	// (AI-assisted) Games on a network share (ps4/vm/SmbPS4.cpp).
+	if (PS4Smb::IsSmbPath(path))
+		return PS4Smb::CreateFileReader();
+#endif
 	const std::string_view extension = Path::GetExtension(path);
 
 	if (StringUtil::compareNoCase(extension, "chd"))

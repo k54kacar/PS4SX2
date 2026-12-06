@@ -283,6 +283,19 @@ target_include_directories(ps4_chd PUBLIC "${PCSX2_ROOT}/3rdparty/libchdr/includ
 target_compile_definitions(ps4_chd PRIVATE _7ZIP_ST)
 target_compile_options(ps4_chd PRIVATE -march=btver2 -ffunction-sections -fdata-sections -fvisibility=hidden)
 target_link_libraries(ps4_chd PRIVATE z "${PCSX2_ROOT}/ps4/deps/prefix/lib/libzstd.a")
+# (AI-assisted) SMB2/3 client for loading games from a network share (vendored libsmb2, LGPL-2.1+).
+# libsmb2's own CMake configure checks are replaced by ps4/compat/libsmb2/config.h. OpenOrbis has
+# no libSceRandom stub, so the PS4 random call is renamed to PS4SX2's implementation (SmbPS4.cpp).
+include("${PCSX2_ROOT}/3rdparty/libsmb2/lib/sources.cmake")
+list(TRANSFORM SMB2_CORE_SOURCES PREPEND "${PCSX2_ROOT}/3rdparty/libsmb2/lib/")
+add_library(ps4_smb2 STATIC ${SMB2_CORE_SOURCES})
+target_include_directories(ps4_smb2 PUBLIC "${PCSX2_ROOT}/3rdparty/libsmb2/include"
+  PRIVATE "${PCSX2_ROOT}/ps4/compat/libsmb2" "${PCSX2_ROOT}/3rdparty/libsmb2/include/smb2"
+  "${PCSX2_ROOT}/3rdparty/libsmb2/lib")
+target_compile_definitions(ps4_smb2 PRIVATE PS4_PLATFORM HAVE_CONFIG_H _FILE_OFFSET_BITS=64
+  "_U_=__attribute__((unused))" sceRandomGetRandomNumber=ps4sx2_smb2_random_number)
+target_compile_options(ps4_smb2 PRIVATE -march=btver2 -ffunction-sections -fdata-sections -fvisibility=hidden
+  -funwind-tables "SHELL:-include byteswap.h" -Wno-unused-function -Wno-unused-variable)
 # (AI-assisted) PS1 SPU runs at 44.1 kHz; AudioOut remains at 48 kHz.
 # Reuse the bundled Speex resampler without changing vendored sources.
 add_library(ps4_audio_resampler STATIC "${PCSX2_ROOT}/3rdparty/cubeb/subprojects/speex/resample.c")
@@ -290,7 +303,7 @@ target_compile_definitions(ps4_audio_resampler PRIVATE OUTSIDE_SPEEX FLOATING_PO
 target_compile_options(ps4_audio_resampler PRIVATE -march=btver2 -ffunction-sections -fdata-sections -fvisibility=hidden)
 set_property(SOURCE "${PCSX2_ROOT}/ps4/core/AudioStreamPS4.cpp"
   APPEND PROPERTY COMPILE_DEFINITIONS OUTSIDE_SPEEX RANDOM_PREFIX=ps4sx2)
-add_executable(vm_boot main.cpp GameMenu.cpp SettingsPS4.cpp CoverImage.cpp CoverDownload.cpp HTTPDownloaderPS4.cpp ReleaseCheck.cpp HostVM.cpp UIVM.cpp CPUInfoVM.cpp NetworkVM.cpp CaptureVM.cpp DiscVM.cpp PhysicalDisc.cpp PlatformVM.cpp
+add_executable(vm_boot main.cpp GameMenu.cpp SettingsPS4.cpp SmbPS4.cpp CoverImage.cpp CoverDownload.cpp HTTPDownloaderPS4.cpp ReleaseCheck.cpp HostVM.cpp UIVM.cpp CPUInfoVM.cpp NetworkVM.cpp CaptureVM.cpp DiscVM.cpp PhysicalDisc.cpp PlatformVM.cpp
   "${PCSX2_ROOT}/ps4/core/ThreadCPUMetricsPS4.cpp" "${PCSX2_ROOT}/ps4/core/IPUProfilePS4.cpp"
   "${PCSX2_ROOT}/ps4/core/GSProfilePS4.cpp"
   "${PCSX2_ROOT}/ps4/core/EEEventProfilePS4.cpp"
@@ -324,7 +337,7 @@ target_compile_options(vm_boot PRIVATE -march=btver2 -msse4.1 -mno-avx2 -mno-bmi
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include compare>" "SHELL:-include strings.h")
 target_link_options(vm_boot PRIVATE --gc-sections --error-limit=0)
 ps4_link_mesa(vm_boot)
-target_link_libraries(vm_boot PRIVATE glslang glslang-default-resource-limits ryml ps4_audio_resampler ps4_chd
+target_link_libraries(vm_boot PRIVATE glslang glslang-default-resource-limits ryml ps4_audio_resampler ps4_chd ps4_smb2
   png jpeg webp z ${PCSX2_ROOT}/ps4/deps/prefix/lib/libzstd.a ${PCSX2_ROOT}/ps4/deps/prefix/lib/liblz4.a
   SceNet SceNetCtl SceHttp SceSsl
   SceAudioOut SceSysmodule SceSystemService SceUserService SceVideoOut ScePad pthread)
