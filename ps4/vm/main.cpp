@@ -253,7 +253,9 @@ static void ReadGameResolution()
 
 // (AI-assisted) Save states (L3+R3 menu). PCSX2's own slot files in /data/PS4SX2/sstates
 // ("<serial> (<crc>).NN.p2s"), written in the port's flat format (SaveState.cpp, eerec-282).
-static unsigned s_state_slot = 1;
+// The Save and Load rows each have their own slot (Left/Right moves only the selected row's).
+static unsigned s_save_slot = 1;
+static unsigned s_load_slot = 1;
 static std::string s_state_status;
 // True while VMHostPoll runs from RunVM's paused loop (outside VMManager::Execute).
 static bool s_in_paused_loop = false;
@@ -286,14 +288,14 @@ static std::string DescribeStateSlot(unsigned slot)
 
 static void PublishGameMenu()
 {
-	PS4GameMenu::SetInGameStateText(DescribeStateSlot(s_state_slot), s_state_status);
+	PS4GameMenu::SetInGameStateText(DescribeStateSlot(s_save_slot), DescribeStateSlot(s_load_slot), s_state_status);
 	PS4GameMenu::SetInGameMenu(s_game_menu_open, s_game_menu_selection, s_game_upscale, s_max_game_upscale,
-		s_game_aspect, s_game_show_performance_overlay, s_state_slot);
+		s_game_aspect, s_game_show_performance_overlay, s_save_slot, s_load_slot);
 }
 
 static void SaveStateToCurrentSlot()
 {
-	const unsigned slot = s_state_slot;
+	const unsigned slot = s_save_slot;
 	s_state_status = fmt::format("Saving to slot {}...", slot);
 	PublishGameMenu();
 	const auto t0 = Common::Timer::GetCurrentValue();
@@ -311,7 +313,7 @@ static void SaveStateToCurrentSlot()
 
 static bool LoadStateFromCurrentSlot()
 {
-	const unsigned slot = s_state_slot;
+	const unsigned slot = s_load_slot;
 	s_state_status = fmt::format("Loading slot {}...", slot);
 	PublishGameMenu();
 	const auto t0 = Common::Timer::GetCurrentValue();
@@ -712,8 +714,9 @@ void VMHostPoll()
 				}
 				else
 				{
-					// Save/Load rows share one slot, 1..SaveStateSlots, wrapping around.
-					s_state_slot = static_cast<unsigned>((static_cast<int>(s_state_slot) - 1 + delta +
+					// Only the selected row's slot moves, 1..SaveStateSlots, wrapping around.
+					unsigned& slot = row == RowSaveState ? s_save_slot : s_load_slot;
+					slot = static_cast<unsigned>((static_cast<int>(slot) - 1 + delta +
 						static_cast<int>(SaveStateSlots)) % static_cast<int>(SaveStateSlots)) + 1;
 					s_state_status.clear();
 				}

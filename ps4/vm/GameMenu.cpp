@@ -188,7 +188,8 @@ namespace PS4GameMenu
 		std::atomic<unsigned> s_in_game_state{0};
 		// (AI-assisted) Save/Load state rows: the slot's age and the last result (CPU thread writes).
 		std::mutex s_in_game_text_mutex;
-		std::string s_in_game_slot_info;
+		std::string s_in_game_save_info;
+		std::string s_in_game_load_info;
 		std::string s_in_game_status;
 		std::string s_status;
 		std::vector<CoverTexture> s_cover_textures;
@@ -1279,11 +1280,13 @@ namespace PS4GameMenu
 			const unsigned upscale = menu_state.upscale;
 			const unsigned aspect = menu_state.aspect;
 			const bool show_performance_overlay = menu_state.show_overlay;
-			const unsigned state_slot = menu_state.slot;
-			std::string slot_info, state_status;
+			const unsigned save_slot = menu_state.save_slot;
+			const unsigned load_slot = menu_state.load_slot;
+			std::string save_info, load_info, state_status;
 			{
 				std::lock_guard<std::mutex> lock(s_in_game_text_mutex);
-				slot_info = s_in_game_slot_info;
+				save_info = s_in_game_save_info;
+				load_info = s_in_game_load_info;
 				state_status = s_in_game_status;
 			}
 			ImDrawList* draw = ImGui::GetBackgroundDrawList();
@@ -1318,12 +1321,12 @@ namespace PS4GameMenu
 			std::snprintf(performance_label, sizeof(performance_label), "Performance overlay:  < %s >",
 				show_performance_overlay ? "On" : "Off");
 			char save_label[64], load_label[64], save_description[160], load_description[160];
-			std::snprintf(save_label, sizeof(save_label), "Save state:  < Slot %u >", state_slot);
-			std::snprintf(load_label, sizeof(load_label), "Load state:  < Slot %u >", state_slot);
+			std::snprintf(save_label, sizeof(save_label), "Save state:  < Slot %u >", save_slot);
+			std::snprintf(load_label, sizeof(load_label), "Load state:  < Slot %u >", load_slot);
 			std::snprintf(save_description, sizeof(save_description), "Save the game exactly as it is now.  %s",
-				slot_info.c_str());
+				save_info.c_str());
 			std::snprintf(load_description, sizeof(load_description), "Continue from a saved state.  %s",
-				slot_info.c_str());
+				load_info.c_str());
 			const char* labels[] = {"Resume game", resolution, aspect_label, performance_label, save_label, load_label,
 				"Game settings", "Return to main menu", "Exit application"};
 			const char* descriptions[] = {
@@ -1662,18 +1665,19 @@ namespace PS4GameMenu
 		return true;
 	}
 
-	void SetInGameStateText(std::string slot_info, std::string status)
+	void SetInGameStateText(std::string save_info, std::string load_info, std::string status)
 	{
 		std::lock_guard<std::mutex> lock(s_in_game_text_mutex);
-		s_in_game_slot_info = std::move(slot_info);
+		s_in_game_save_info = std::move(save_info);
+		s_in_game_load_info = std::move(load_info);
 		s_in_game_status = std::move(status);
 	}
 
 	void SetInGameMenu(bool visible, unsigned selected, unsigned upscale, unsigned max_upscale, unsigned aspect,
-		bool show_performance_overlay, unsigned state_slot)
+		bool show_performance_overlay, unsigned save_slot, unsigned load_slot)
 	{
 		const unsigned state = PackInGameMenuState({visible, selected, upscale, max_upscale, aspect,
-			show_performance_overlay, state_slot});
+			show_performance_overlay, save_slot, load_slot});
 		s_in_game_state.store(state, std::memory_order_release);
 		// Paused emulation produces no VSync. Queue the redraw on the GS thread
 		// so every value change is visible immediately in the panel.

@@ -32,7 +32,8 @@ namespace PS4GameMenu
 		unsigned max_upscale;
 		unsigned aspect;
 		bool show_overlay;
-		unsigned slot = 1; // save state slot shown on the Save/Load rows, 1..SaveStateSlots
+		unsigned save_slot = 1; // slot on the Save state row, 1..SaveStateSlots
+		unsigned load_slot = 1; // slot on the Load state row (chosen separately)
 	};
 
 	constexpr std::uint32_t PackInGameMenuState(InGameMenuState value)
@@ -45,7 +46,8 @@ namespace PS4GameMenu
 			(limit << 12) |
 			(std::min(value.aspect, 4u) << 16) |
 			(value.show_overlay ? (1u << 20) : 0u) |
-			(std::clamp(value.slot, 1u, SaveStateSlots) << 21);
+			(std::clamp(value.save_slot, 1u, SaveStateSlots) << 21) |
+			(std::clamp(value.load_slot, 1u, SaveStateSlots) << 24);
 	}
 
 	constexpr InGameMenuState UnpackInGameMenuState(std::uint32_t value)
@@ -57,6 +59,7 @@ namespace PS4GameMenu
 		return {selection != 0, selection ? std::min(selection - 1u, RowCount - 1u) : 0u,
 			std::clamp((value >> 8) & 0x0fu, 1u, limit), limit,
 			std::min((value >> 16) & 0x0fu, 4u), (value & (1u << 20)) != 0,
-			std::clamp((value >> 21) & 0x07u, 1u, SaveStateSlots)};
+			std::clamp((value >> 21) & 0x07u, 1u, SaveStateSlots),
+			std::clamp((value >> 24) & 0x07u, 1u, SaveStateSlots)};
 	}
 } // namespace PS4GameMenu
