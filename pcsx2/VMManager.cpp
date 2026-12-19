@@ -77,6 +77,10 @@
 #include <sstream>
 #include <common/RedtapeWilCom.h>
 extern "C" void orbis_stage(const char* stage) __attribute__((weak));
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) Set by ps4/vm/main.cpp from the Settings page ("GS tuning", upstream PR #7).
+bool g_ps4_gs_tuning = false;
+#endif
 
 #ifdef _WIN32
 #include "common/RedtapeWindows.h"
@@ -692,6 +696,12 @@ void VMManager::LoadCoreSettings(SettingsInterface& si)
 
 	// Remove any user-specified hacks in the config (we don't want stale/conflicting values when it's globally disabled).
 	EmuConfig.GS.MaskUserHacks();
+#if defined(PCSX2_PS4_VM_BOOT)
+	// (AI-assisted) Upstream PR #7, opt-in (Settings page, "GS tuning"): with UserHacks=true the
+	// PS4 GS tuning survives MaskUserHacks(); clearing ManualUserHacks keeps GameDB's automatic fixes.
+	if (g_ps4_gs_tuning)
+		EmuConfig.GS.ManualUserHacks = false;
+#endif
 	EmuConfig.GS.MaskUpscalingHacks();
 
 	// Force MTVU off when playing back GS dumps, it doesn't get used.

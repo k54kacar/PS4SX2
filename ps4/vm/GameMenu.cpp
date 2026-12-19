@@ -46,7 +46,8 @@ namespace PS4GameMenu
 {
 	namespace
 	{
-		constexpr const char* Directory = "/data/PS4SX2/roms";
+		// (AI-assisted) PS4SX2's own folder plus Phoenix 02.00's folder, so games need not be moved.
+		constexpr const char* GameDirectories[] = {"/data/PS4SX2/roms", "/data/PS4SX2/games"};
 		constexpr const char* CoversDirectory = "/data/PS4SX2/covers";
 		constexpr const char* FavoritesFile = "/data/PS4SX2/favorites.txt";
 		constexpr const char* RecentFile = "/data/PS4SX2/recent.txt";
@@ -337,8 +338,12 @@ namespace PS4GameMenu
 		std::vector<Item> Scan()
 		{
 			std::vector<Item> items;
-			if (DIR* dir = opendir(Directory))
+			for (const char* directory : GameDirectories)
 			{
+				DIR* dir = opendir(directory);
+				if (!dir)
+					continue;
+				const size_t before = items.size();
 				while (dirent* entry = readdir(dir))
 				{
 					const std::string name(entry->d_name);
@@ -350,7 +355,7 @@ namespace PS4GameMenu
 						[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 					if (extension != ".iso" && extension != ".bin" && extension != ".chd")
 						continue;
-					const std::string path = std::string(Directory) + "/" + name;
+					const std::string path = std::string(directory) + "/" + name;
 					struct stat info{};
 					if (stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0)
 					{
@@ -362,9 +367,9 @@ namespace PS4GameMenu
 					}
 				}
 				closedir(dir);
+				ProbeLog("Game menu: found %zu .iso/.bin/.chd files in %s\n", items.size() - before, directory);
 			}
 			std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.name < b.name; });
-			ProbeLog("Game menu: found %zu .iso/.bin/.chd files in %s\n", items.size(), Directory);
 			return items;
 		}
 

@@ -107,11 +107,11 @@ The script stages the sources in `/root/ps4sx2-src`, builds in `/root/ps4sx2-bui
 Output:
 
 ```text
-ps4/vm/build/package/IV0000-PCSX20007_00-PS4SX2EMU0000001.pkg
+ps4/vm/build/package/IV0000-PSXK20001_00-PS4SX2KEMAL00001.pkg
 ```
 
-- Application: **PS4SX2 Emu**
-- Title ID: **PCSX20007**
+- Application: **PS4SX2 Kemal** (this fork; installs next to Phoenix's PS4SX2, which uses PCSX20007)
+- Title ID: **PSXK20001**
 - Package version: **01.00**
 
 To save build output:

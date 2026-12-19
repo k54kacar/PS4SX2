@@ -72,6 +72,9 @@ extern bool g_ps4_vtlb_register_cache;
 extern bool g_ps4_vtlb_bulk_register_cache;
 extern bool g_ps4_skip_smc_checks;
 extern bool g_ps4_page_smc;
+#endif
+extern bool g_ps4_gs_tuning; // pcsx2/VMManager.cpp
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
 extern bool g_ps4_bytecopy_fusion;
 extern std::atomic<int> g_orbis_waitloop_ext;
 extern u64 g_ps4_vtlb_cached_quad_reads, g_ps4_vtlb_cached_writes;
@@ -626,7 +629,7 @@ static void PrepareEmulatorFolders(SettingsInterface& settings)
 	EmuFolders::Cache = "/data/PS4SX2/cache/vm-boot";
 	const char* paths[] = {
 		EmuFolders::DataRoot.c_str(), EmuFolders::Settings.c_str(),
-		EmuFolders::Bios.c_str(), "/data/PS4SX2/roms",
+		EmuFolders::Bios.c_str(), "/data/PS4SX2/roms", "/data/PS4SX2/games",
 		EmuFolders::MemoryCards.c_str(), EmuFolders::Savestates.c_str(),
 		EmuFolders::Snapshots.c_str(), EmuFolders::Logs.c_str(),
 		EmuFolders::Cheats.c_str(), EmuFolders::Patches.c_str(),
@@ -837,6 +840,9 @@ static void* RunVM(void*)
 	settings->SetBoolValue("SPU2/Output", "OutputMuted", false);
 	ProbeLog("PS4 audio configuration: %s (stereo PCM16 48 kHz, main port, explicit 0 dB; disable with /data/PS4SX2/vm-no-audio)\n",
 		audio_enabled ? "native AudioOut with TimeStretch" : "Null by marker");
+	// (AI-assisted) Experimental switches on the Settings page; the marker files give their defaults.
+	settings->SetBoolValue("PS4SX2", "PageSMC", access("/data/PS4SX2/vm-page-smc", F_OK) == 0);
+	settings->SetBoolValue("PS4SX2", "GSTuning", access("/data/PS4SX2/vm-gs-tuning", F_OK) == 0);
 	// (AI-assisted) Values chosen on the Settings page (/data/PS4SX2/settings.ini) replace the
 	// defaults and marker files above. Per-game files still override both.
 	PS4Settings::ApplyGlobal(*settings);
@@ -921,6 +927,26 @@ static void* RunVM(void*)
 	// (AI-assisted) The Settings page may have changed fast boot while the library was open.
 	fast_boot = settings->GetBoolValue("EmuCore", "EnableFastBoot", fast_boot);
 	settings->SetBoolValue("EmuCore", "EnableFastBootFastForward", fast_boot);
+	// (AI-assisted) Experimental switches from the Settings page (upstream PRs #19 and #7). Both are
+	// read here, before the VM starts; needs proper testing on the console.
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+	g_ps4_page_smc = settings->GetBoolValue("PS4SX2", "PageSMC", g_ps4_page_smc);
+#endif
+	g_ps4_gs_tuning = settings->GetBoolValue("PS4SX2", "GSTuning", false);
+	if (g_ps4_gs_tuning)
+	{
+		// Keep paltex/frame preloading/partial invalidation through MaskUserHacks(); GameDB still
+		// chooses palette conversion per title.
+		settings->SetBoolValue("EmuCore/GS", "UserHacks", true);
+		settings->SetBoolValue("EmuCore/GS", "paltex", false);
+	}
+	ProbeLog("Experimental: SMC page protection=%s, GS tuning (PR #7)=%s\n",
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+		g_ps4_page_smc ? "on" : "off",
+#else
+		"n/a",
+#endif
+		g_ps4_gs_tuning ? "on" : "off");
 	if (platform == GamePlatform::PS1)
 	{
 		// (AI-assisted) PS1DRV takes over the EE after the BIOS. Do not carry the
