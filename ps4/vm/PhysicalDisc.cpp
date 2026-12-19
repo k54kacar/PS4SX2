@@ -517,6 +517,77 @@ namespace PS4Disc
 		std::memcpy(buffer, slot->data.data() + (sector - slot->start) * 2048, 2048);
 		return true;
 	}
+	uint32_t Reader::CopyChunk() const
+	{
+		// Same transfer size as play-time reads (markers vm-disc-single-sector / vm-disc-chunk-32 apply).
+		return std::max<uint32_t>(1, m_impl->chunk);
+	}
+	bool Reader::ReadForCopy(uint32_t sector, uint32_t count, uint8_t* buffer, uint32_t* bad_sector, std::string& error)
+	{
+		auto& r = *m_impl;
+		std::lock_guard<std::mutex> lock(r.mutex);
+		if (!count || count > Impl::MaxChunk || sector >= r.info.sectors || count > r.info.sectors - sector)
+		{
+			error = "Read outside the disc.";
+			*bad_sector = sector;
+			return false;
+		}
+		if (r.ReadChunk(sector, count, buffer))
+			return true;
+		// The chunk (and its single-sector fallback) failed: retry sector by sector to find the bad one.
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			bool ok = false;
+			for (int attempt = 0; attempt < 3 && !ok; ++attempt)
+			{
+				const bool removed = (r.sense & 0xffff00) == 0x023a00 || (r.sense >> 16) == 6;
+				if (removed && attempt > 0)
+					break; // never retry a removed or changed disc
+				ok = r.Read(sector + i, 1, buffer + i * 2048);
+				if (!ok)
+					ProbeLog("Physical disc: copy read failed LBA=%u attempt=%d sense=%06x CAM=%08x\n", sector + i, attempt + 1,
+						r.sense, r.cam_status);
+			}
+			if (!ok)
+			{
+				*bad_sector = sector + i;
+				const uint32_t key = r.sense >> 16;
+				error = (r.sense & 0xffff00) == 0x023a00 ? "The disc was removed." :
+				        key == 6                         ? "The disc was changed during the copy." :
+				        key == 3                         ? "The disc cannot be read here: it may be scratched, dirty or damaged." :
+				        (r.cam_status & 0x3f) == 0x0b    ? "The drive stopped answering (timeout)." :
+				                                           (r.error.empty() ? "Read error." : r.error);
+				return false;
+			}
+		}
+		return true;
+	}
+	bool Eject(std::string& error)
+	{
+		Reader::Impl drive;
+		if (!drive.Connect())
+		{
+			error = drive.error;
+			return false;
+		}
+		// PREVENT ALLOW MEDIUM REMOVAL (allow); a drive that does not lock ignores it.
+		const uint8_t allow[6]{0x1e, 0, 0, 0, 0, 0};
+		if (!drive.Command(allow, sizeof(allow), nullptr, 0, true, 0, 5000))
+			ProbeLog("Physical disc: allow medium removal refused (continuing)\n");
+		// START STOP UNIT: LoEj=1, Start=0 -> eject.
+		const uint8_t eject[6]{0x1b, 0, 0, 0, 0x02, 0};
+		if (!drive.Command(eject, sizeof(eject), nullptr, 0, true, 0, 15000))
+		{
+			error = (drive.sense & 0xffff00) == 0x023a00 ? "No disc to eject." :
+			        (drive.sense >> 16) == 5              ? "The drive refused the eject command. Use the eject button on the console." :
+			                                                ("Eject failed: " + drive.error);
+			ProbeLog("Physical disc: eject failed sense=%06x CAM=%08x\n", drive.sense, drive.cam_status);
+			return false;
+		}
+		ProbeLog("Physical disc: eject command accepted\n");
+		error.clear();
+		return true;
+	}
 	bool Reader::TryReadCached(uint32_t sector, uint8_t* buffer, bool* want_prefetch)
 	{
 		auto& r = *m_impl;

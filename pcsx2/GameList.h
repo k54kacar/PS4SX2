@@ -115,6 +115,11 @@ namespace GameList
 	/// Populates a game list entry struct with information from the iso/elf.
 	/// Do *not* call while the system is running, it will mess with CDVD state.
 	bool PopulateEntryFromPath(const std::string& path, GameList::Entry* entry);
+#ifdef PCSX2_PS4
+	/// (AI-assisted) Serial and ELF CRC of a disc image without starting it, also for smb:// paths
+	/// (PopulateEntryFromPath stats the file first). Same reader as the game list; no VM may be running.
+	bool ReadDiscSerialAndCRC(const std::string& path, std::string* serial, u32* crc);
+#endif
 
 	// Game list access. It's the caller's responsibility to hold the lock while manipulating the entry in any way.
 	std::unique_lock<std::recursive_mutex> GetLock();

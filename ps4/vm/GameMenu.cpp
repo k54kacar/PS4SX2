@@ -6,6 +6,7 @@
 #include "InGameMenuState.h"
 #include "PhysicalDisc.h"
 #include "CoverDownload.h"
+#include "DiscCopyPS4.h"
 #include "ReleaseCheck.h"
 #include "SettingsPS4.h"
 #include "SmbPS4.h"
@@ -64,8 +65,10 @@ namespace PS4GameMenu
 			Disc,
 			Recent,
 			Favorites,
+			GameSettings, // (AI-assisted) all games; X opens a game's settings without starting it
 			Settings,
 		};
+		constexpr unsigned ViewCount = 6;
 		struct CoverImage
 		{
 			std::string path;
@@ -83,6 +86,7 @@ namespace PS4GameMenu
 			GamePlatform platform = GamePlatform::Unknown;
 			bool network = false; // (AI-assisted) game on the SMB share (smb:// path)
 			bool cover_tried = false; // (AI-assisted) a download for this entry already ran this session
+			u32 crc = 0; // (AI-assisted) ELF CRC from the image (game settings file name); 0 = not read yet
 		};
 		struct CoverTexture
 		{
@@ -195,6 +199,9 @@ namespace PS4GameMenu
 		// One atomic snapshot shared by CPU and GS; field widths are defined
 		// in InGameMenuState.h so publication and rendering stay consistent.
 		std::atomic<unsigned> s_in_game_state{0};
+		// (AI-assisted) Disc -> ISO copy for the Disc page (CPU writes, GS reads): running, and progress in 1/1000.
+		std::atomic<bool> s_disc_copy_active{false};
+		std::atomic<unsigned> s_disc_copy_permille{0};
 		// (AI-assisted) Save/Load state rows: the slot's age and the last result (CPU thread writes).
 		std::mutex s_in_game_text_mutex;
 		std::string s_in_game_save_info;
@@ -277,6 +284,7 @@ namespace PS4GameMenu
 			item.platform = entry.type == GameList::EntryType::PS1Disc ? GamePlatform::PS1 :
 				entry.type == GameList::EntryType::PS2Disc ? GamePlatform::PS2 : GamePlatform::Unknown;
 			item.serial = entry.serial;
+			item.crc = entry.crc;
 			std::transform(item.serial.begin(), item.serial.end(), item.serial.begin(), [](unsigned char c) {
 				return static_cast<char>(std::toupper(c));
 			});
@@ -289,7 +297,7 @@ namespace PS4GameMenu
 			if (!s_ui_images.empty())
 				return;
 			static constexpr const char* names[] = {
-				"menu_logo", "menu_biblioteca", "menu_disc", "menu_recentes", "menu_favoritos", "menu_configuracoes", "status_controle",
+				"menu_logo", "menu_biblioteca", "menu_disc", "menu_recentes", "menu_favoritos", "menu_jogo_config", "menu_configuracoes", "status_controle",
 				"controle_x", "controle_bola", "controle_options", "controle_quadrado", "controle_triangulo", "controle_l1", "controle_r1",
 				"navegacao_esquerda", "navegacao_direita", "loading_carousel_1", "loading_carousel_2",
 				"loading_carousel_3", "loading_carousel_4"};
@@ -468,12 +476,12 @@ namespace PS4GameMenu
 					}
 				}
 			}
-			else if (view == LibraryView::Library || view == LibraryView::Favorites)
+			else if (view == LibraryView::Library || view == LibraryView::Favorites || view == LibraryView::GameSettings)
 			{
 				for (Item item : library)
 				{
 					item.favorite = ContainsPath(favorites, item.path);
-					if (view == LibraryView::Library || item.favorite)
+					if (view != LibraryView::Favorites || item.favorite)
 						items.push_back(std::move(item));
 				}
 			}
@@ -831,6 +839,11 @@ namespace PS4GameMenu
 		size_t library_cover_index = 0;
 		std::string disc_status;
 		bool boot_disc_when_ready = false;
+		// (AI-assisted) Square on the Disc page copies the DVD to /data/PS4SX2/games; the job owns the
+		// reader meanwhile, and the Disc page keeps showing the disc being copied.
+		PS4DiscCopy::Job disc_copy;
+		Item disc_copy_item;
+		double next_copy_text = 0.0;
 		const auto pump_library_cover = [&]() {
 			if (library_cover.Active())
 				return;
@@ -868,16 +881,24 @@ namespace PS4GameMenu
 			status.clear();
 			if (view == LibraryView::Disc)
 			{
-				if (!disc_probe.active) probe_disc(false);
+				if (disc_copy.Active())
+				{
+					items = {disc_copy_item};
+					Publish(items, view);
+					status = disc_copy.ProgressText();
+				}
+				else if (!disc_probe.active) probe_disc(false);
 				else status = "Checking physical DVD...";
 			}
-			else if (view == LibraryView::Library && !network_requested)
+			else if ((view == LibraryView::Library || view == LibraryView::GameSettings) && !network_requested)
 			{
 				network_requested = true;
 				struct stat config{};
 				if (stat(PS4Smb::ConfigFile, &config) == 0 && s_network_scan.Start())
 					status = "Reading the network share...";
 			}
+			if (view == LibraryView::GameSettings && status.empty())
+				status = "Choose a game and press X to change its settings without starting it.";
 			else if (view == LibraryView::Settings && !PS4Settings::IsOpen())
 			{
 				// (AI-assisted) The settings panel opens as soon as the page is chosen; Circle goes back
@@ -887,9 +908,8 @@ namespace PS4GameMenu
 		};
 		// (AI-assisted) L1/R1: previous/next page from anywhere in the menu, landing in its content.
 		const auto cycle_view = [&](bool forward) {
-			constexpr unsigned view_count = 5;
 			const unsigned current = static_cast<unsigned>(view);
-			set_view(static_cast<LibraryView>(forward ? (current + 1) % view_count : (current + view_count - 1) % view_count));
+			set_view(static_cast<LibraryView>(forward ? (current + 1) % ViewCount : (current + ViewCount - 1) % ViewCount));
 			sidebar_focused = false;
 		};
 		// After the settings panel closes: a changed cover style reloads the library's covers.
@@ -935,7 +955,8 @@ namespace PS4GameMenu
 					selected = old_item == items.end() ? std::min(selected, items.size() - 1) : static_cast<size_t>(old_item - items.begin());
 					Publish(items, view);
 					pump_library_cover();
-					if (view == LibraryView::Library && status.empty())
+					if ((view == LibraryView::Library || view == LibraryView::GameSettings) &&
+						(status.empty() || status == "Reading the network share..."))
 						status = network_status;
 					ProbeLog("Game menu: %s\n", network_status.c_str());
 				}
@@ -1003,6 +1024,49 @@ namespace PS4GameMenu
 				selected = 0;
 				Publish(items, view);
 			}
+			if (disc_copy.Active() && now >= next_copy_text)
+			{
+				next_copy_text = now + 0.5;
+				s_disc_copy_permille.store(disc_copy.Permille(), std::memory_order_relaxed);
+				if (view == LibraryView::Disc)
+					status = disc_copy.ProgressText();
+			}
+			if (disc_copy.Collect())
+			{
+				s_disc_copy_active.store(false, std::memory_order_relaxed);
+				status = disc_copy.Message();
+				if (disc_copy.Succeeded())
+				{
+					// Check the new image the way the library reads it, then show it in the library.
+					std::string copied_serial;
+					u32 copied_crc = 0;
+					const bool readable = GameList::ReadDiscSerialAndCRC(disc_copy.Path(), &copied_serial, &copied_crc);
+					status += readable && copied_serial == disc_copy.Serial() ? " Checked: " + copied_serial + "." :
+					          readable ? " Check: the ISO reports serial " + copied_serial + "." :
+					                     " Check: the ISO could not be read back.";
+					ProbeLog("Disc copy: check %s serial=%s crc=%08X\n", readable ? "read" : "FAILED", copied_serial.c_str(), copied_crc);
+					library = Scan();
+					append_network_games();
+					if (network_games.empty())
+						seed_recent_network_games();
+					library_cover_index = 0;
+					pump_library_cover();
+				}
+				disc_status = status;
+				if (view == LibraryView::Disc)
+				{
+					// Keep the result on screen; X re-reads the disc before starting it, Triangle refreshes.
+					items = {disc_copy_item};
+					selected = 0;
+					Publish(items, view);
+				}
+				else
+				{
+					items = BuildView(library, view, favorites, recent);
+					selected = std::min(selected, items.size() - 1);
+					Publish(items, view);
+				}
+			}
 			if (pad < 0 && now >= next_pad_open)
 			{
 				next_pad_open = now + 1.0;
@@ -1039,10 +1103,13 @@ namespace PS4GameMenu
 				}
 				if (pressed & ORBIS_PAD_BUTTON_CIRCLE)
 				{
+					const bool game_page = PS4Settings::IsGameOpen();
 					PS4Settings::HandleInput(PS4Settings::Input::Cancel);
 					settings_closed();
-					sidebar_focused = true;
-					status = "Settings saved. They apply when a game starts.";
+					// (AI-assisted) A game's settings go back to the game list, the global ones to the sidebar.
+					sidebar_focused = !game_page;
+					status = game_page ? "Changes for " + items[selected].name + " apply when it starts." :
+					                     "Settings saved. They apply when a game starts.";
 				}
 				else if (pressed & ORBIS_PAD_BUTTON_CROSS)
 					PS4Settings::HandleInput(PS4Settings::Input::Confirm);
@@ -1102,7 +1169,12 @@ namespace PS4GameMenu
 				continue;
 			}
 			if ((pressed & ORBIS_PAD_BUTTON_TRIANGLE) && view == LibraryView::Disc)
-				probe_disc(false);
+			{
+				if (disc_copy.Active())
+					status = "The disc is being copied. Square cancels the copy.";
+				else
+					probe_disc(false);
+			}
 			else if (pressed & ORBIS_PAD_BUTTON_TRIANGLE)
 			{
 				const std::string old_path = items[selected].path;
@@ -1154,7 +1226,7 @@ namespace PS4GameMenu
 					unsigned next = static_cast<unsigned>(view);
 					if (navigation == ORBIS_PAD_BUTTON_UP && next > 0)
 						set_view(static_cast<LibraryView>(next - 1));
-					else if (navigation == ORBIS_PAD_BUTTON_DOWN && next < 4)
+					else if (navigation == ORBIS_PAD_BUTTON_DOWN && next + 1 < ViewCount)
 						set_view(static_cast<LibraryView>(next + 1));
 					else if (navigation == ORBIS_PAD_BUTTON_RIGHT && view == LibraryView::Settings)
 						PS4Settings::OpenGlobal();
@@ -1181,6 +1253,58 @@ namespace PS4GameMenu
 				status.clear();
 			}
 			held_direction = navigation;
+			if ((pressed & ORBIS_PAD_BUTTON_SQUARE) && view == LibraryView::Disc)
+			{
+				if (disc_copy.Active())
+				{
+					disc_copy.Cancel();
+					status = disc_copy.ProgressText();
+					ProbeLog("Disc copy: cancel requested\n");
+				}
+				else if (disc_probe.active)
+					status = "Wait until the disc has been read.";
+				else if (!disc_probe.reader || items.empty() || items[0].path != PS4Disc::DevicePath)
+					status = "No PS2 DVD detected. Insert one and press Triangle.";
+				else
+				{
+					std::string error;
+					disc_copy_item = items[0];
+					if (disc_copy.Start(disc_probe.reader, items[0].name, error))
+					{
+						s_disc_copy_permille.store(0, std::memory_order_relaxed);
+						s_disc_copy_active.store(true, std::memory_order_relaxed);
+						status = disc_copy.ProgressText();
+						next_copy_text = now + 0.5;
+					}
+					else
+						status = error;
+					disc_status = status;
+				}
+			}
+			if ((pressed & ORBIS_PAD_BUTTON_OPTIONS) && view == LibraryView::Disc)
+			{
+				// (AI-assisted) Eject the DVD. Needs proper testing: the PS4 may not let an app eject.
+				if (disc_copy.Active())
+					status = "The disc is being copied. Square cancels the copy first.";
+				else if (disc_probe.active)
+					status = "Wait until the disc has been read.";
+				else
+				{
+					disc_probe.reader.reset();
+					Present(selected, "Ejecting the disc...", connected, sidebar_focused, false, false);
+					std::string error;
+					if (PS4Disc::Eject(error))
+					{
+						items = {{"No disc", {}, {}, false}};
+						selected = 0;
+						Publish(items, view);
+						status = "Disc ejected. Insert another one and press Triangle.";
+					}
+					else
+						status = error;
+					disc_status = status;
+				}
+			}
 			if ((pressed & ORBIS_PAD_BUTTON_SQUARE) && !sidebar_focused && view != LibraryView::Disc)
 			{
 				const std::string selected_path = items[selected].path;
@@ -1213,6 +1337,60 @@ namespace PS4GameMenu
 				if (sidebar_focused)
 				{
 					sidebar_focused = false;
+					continue;
+				}
+				if (view == LibraryView::GameSettings)
+				{
+					// (AI-assisted) Open the chosen game's settings page. The game file is named after the serial
+					// and the ELF CRC; network games read them from the share now (local ones at the scan).
+					Item& chosen = items[selected];
+					if (chosen.path.empty())
+						status = "No game is available in this view.";
+					else if (chosen.platform == GamePlatform::PS1)
+						status = "Game settings are for PS2 games.";
+					else
+					{
+						std::string serial = chosen.serial;
+						u32 crc = chosen.crc;
+						if (crc == 0)
+						{
+							Present(selected, chosen.network ? "Reading the game from the network share..." : "Reading the game...",
+								connected, false, false, false);
+							std::string read_serial;
+							if (GameList::ReadDiscSerialAndCRC(chosen.path, &read_serial, &crc) && crc != 0)
+							{
+								if (!read_serial.empty())
+									serial = read_serial;
+								for (Item& entry : library)
+								{
+									if (entry.path == chosen.path)
+									{
+										entry.crc = crc;
+										entry.serial = serial;
+									}
+								}
+								chosen.crc = crc;
+								chosen.serial = serial;
+							}
+							ProbeLog("Game menu: game settings id %s -> serial=%s crc=%08X\n", chosen.path.c_str(), serial.c_str(), crc);
+						}
+						if (crc == 0)
+							status = "Could not read this game's serial and CRC (needed for its settings).";
+						else if (PS4Settings::OpenGameFor(serial, crc, chosen.name))
+							status.clear();
+						else
+							status = "Could not open the settings for this game.";
+					}
+					Present(selected, status, connected, false, false, false);
+					Threading::Sleep(16);
+					continue;
+				}
+				if (disc_copy.Active() && view != LibraryView::GameSettings)
+				{
+					// (AI-assisted) The copy holds the drive and the storage; a game would compete with it.
+					status = "A disc is being copied (Disc page). Wait for it, or cancel it there with Square.";
+					Present(selected, status, connected, false, false, false);
+					Threading::Sleep(16);
 					continue;
 				}
 				if (view == LibraryView::Disc)
@@ -1267,6 +1445,17 @@ namespace PS4GameMenu
 			Present(selected, connected ? (view == LibraryView::Disc && status.empty() ? disc_status : status) : "Connect a controller to choose a game.", connected,
 				sidebar_focused, false, false);
 			Threading::Sleep(16);
+		}
+		// (AI-assisted) Leaving the menu stops a running disc copy (its part file is removed).
+		if (disc_copy.Active())
+		{
+			disc_copy.Cancel();
+			while (!disc_copy.Collect())
+			{
+				Present(selected, "Stopping the disc copy...", true, sidebar_focused, false, false);
+				Threading::Sleep(16);
+			}
+			s_disc_copy_active.store(false, std::memory_order_relaxed);
 		}
 		// Never destroy a live probe or leave a detached thread using menu state.
 		disc_cover.Cancel();
@@ -1631,10 +1820,10 @@ namespace PS4GameMenu
 		}
 		// The sidebar changes the data source while retaining the same grid.
 		static constexpr const char* sidebar_icons[] = {
-			"menu_biblioteca", "menu_disc", "menu_recentes", "menu_favoritos", "menu_configuracoes"};
-		static constexpr const char* sidebar_labels[] = {"Library", "Disc", "Recent", "Favorites", "Settings"};
+			"menu_biblioteca", "menu_disc", "menu_recentes", "menu_favoritos", "menu_jogo_config", "menu_configuracoes"};
+		static constexpr const char* sidebar_labels[] = {"Library", "Disc", "Recent", "Favorites", "Game settings", "Settings"};
 		const unsigned active_view = static_cast<unsigned>(s_library_view);
-		for (unsigned i = 0; i < 5; ++i)
+		for (unsigned i = 0; i < ViewCount; ++i)
 		{
 			const float y = 164.0f + static_cast<float>(i) * 72.0f;
 			const bool active = i == active_view;
@@ -1672,7 +1861,18 @@ namespace PS4GameMenu
 			else
 				image("menu_disc", 810, 280, 180, 180);
 			text(1030, 340, 30, white, "Physical PS2 DVD");
-			text(1030, 390, 20, muted, detected ? "Disc detected. Press X to start." : "Insert a DVD, then press Triangle to refresh.");
+			const bool copying = s_disc_copy_active.load(std::memory_order_relaxed);
+			text(1030, 390, 20, muted, copying ? "Copying to /data/PS4SX2/games. Square cancels." :
+			                           detected ? "Disc detected. X: start   Square: copy to an ISO" :
+			                                      "Insert a DVD, then press Triangle to refresh.");
+			if (copying)
+			{
+				// (AI-assisted) Copy progress bar.
+				const float done = static_cast<float>(std::min(1000u, s_disc_copy_permille.load(std::memory_order_relaxed))) / 1000.0f;
+				fill(1030, 430, 600, 14, IM_COL32(16, 55, 86, 255), 7);
+				if (done > 0.0f)
+					fill(1030, 430, std::max(14.0f, 600.0f * done), 14, accent, 7);
+			}
 		}
 		for (size_t slot = 0; !disc_view && slot < VisibleItems && first + slot < s_items.size(); ++slot)
 		{
@@ -1740,20 +1940,29 @@ namespace PS4GameMenu
 		if (!s_status.empty())
 			text(346, 936, 17, accent, fit(s_status, 17, 1496).c_str());
 		image("controle_x", 346, 1001, 30, 30);
-		text(384, 1023, 16, white, "Start");
-		if (!disc_view)
+		text(384, 1023, 16, white, s_library_view == LibraryView::GameSettings ? "Settings" : "Start");
+		image("controle_quadrado", 500, 1001, 30, 30);
+		if (disc_view)
 		{
-			image("controle_quadrado", 500, 1001, 30, 30);
+			// (AI-assisted) Disc page: Square copies the DVD to an ISO (or cancels), Options ejects.
+			const bool copying = s_disc_copy_active.load(std::memory_order_relaxed);
+			text(538, 1023, 16, white, copying ? "Cancel copy" : "Copy to ISO");
+			image("controle_triangulo", 700, 1001, 30, 30);
+			text(738, 1023, 16, copying ? muted : white, "Refresh disc");
+			image("controle_options", 900, 1001, 42, 30);
+			text(950, 1023, 16, copying ? muted : white, "Eject");
+			image("controle_bola", 1060, 1001, 30, 30);
+			text(1098, 1023, 16, muted, "Exit");
+		}
+		else
+		{
 			text(538, 1023, 16, current.path.empty() ? muted : white,
 				current.favorite ? "Remove favorite" : "Add favorite");
+			image("controle_triangulo", 760, 1001, 30, 30);
+			text(798, 1023, 16, white, "Refresh library");
+			image("controle_bola", 1035, 1001, 30, 30);
+			text(1073, 1023, 16, muted, "Exit");
 		}
-		// Disc has no favorite action: use the next Library slots without an empty gap.
-		const float refresh_x = disc_view ? 500.0f : 760.0f;
-		const float exit_x = disc_view ? 760.0f : 1035.0f;
-		image("controle_triangulo", refresh_x, 1001, 30, 30);
-		text(refresh_x + 38, 1023, 16, white, disc_view ? "Refresh disc" : "Refresh library");
-		image("controle_bola", exit_x, 1001, 30, 30);
-		text(exit_x + 38, 1023, 16, muted, "Exit");
 		// (AI-assisted) L1/R1 switch pages from anywhere (also from the settings panel).
 		image("controle_l1", 1250, 1001, 30, 30);
 		image("controle_r1", 1286, 1001, 30, 30);

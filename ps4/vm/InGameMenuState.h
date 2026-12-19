@@ -7,7 +7,7 @@
 
 namespace PS4GameMenu
 {
-	// Rows of the L3+R3 pause panel, top to bottom.
+	// Rows of the emulator pause panel (L1+R1+L3+R3), top to bottom.
 	enum InGameRow : unsigned
 	{
 		RowResume = 0,

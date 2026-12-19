@@ -55,7 +55,7 @@ For a physical PS2 DVD, open **Disc**, wait for detection, and press **Cross** t
 | Library | Circle | Open exit confirmation |
 | In game | OPTIONS | Emulated Start |
 | In game | Touchpad click | Emulated Select |
-| In game | L3 + R3 | Open emulator menu |
+| In game | L1 + R1 + L3 + R3 | Open emulator menu |
 | Emulator menu | D-pad / left stick | Navigate and adjust settings |
 | Emulator menu | Cross | Confirm |
 | Emulator menu | Circle | Resume game |

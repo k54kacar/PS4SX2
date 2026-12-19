@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0+
-// (AI-assisted) Save state slots of the running game, shared by the L3+R3 menu (main.cpp) and the
-// Game settings page (SettingsPS4.cpp). The files are PCSX2's own slot files in /data/PS4SX2/sstates:
-// "<serial> (<crc>).NN.p2s", plus "<...>.p2s.backup" for the state the last save replaced.
-// CPU thread, with a game identified.
+// (AI-assisted) Save state slots of a game, shared by the emulator menu (main.cpp) and the Game
+// settings page (SettingsPS4.cpp, also opened from the library for a game that is not running).
+// The files are PCSX2's own slot files in /data/PS4SX2/sstates: "<serial> (<crc>).NN.p2s", plus
+// "<...>.p2s.backup" for the state the last save replaced. CPU thread.
 #pragma once
 
 #include "VMManager.h"
@@ -19,17 +19,30 @@
 
 namespace PS4SaveStates
 {
-	inline constexpr unsigned SlotCount = 5; // slots 1..5, as in the L3+R3 menu
+	inline constexpr unsigned SlotCount = 5; // slots 1..5, as in the emulator menu
 
-	inline std::string SlotPath(unsigned slot)
+	struct Game
 	{
-		return VMManager::GetSaveStateFileName(VMManager::GetDiscSerial().c_str(), VMManager::GetDiscCRC(),
-			static_cast<s32>(slot));
+		std::string serial;
+		u32 crc = 0;
+	};
+
+	// The game in the VM.
+	inline Game RunningGame()
+	{
+		return {VMManager::GetDiscSerial(), VMManager::GetDiscCRC()};
 	}
 
-	inline bool SlotUsed(unsigned slot, struct stat* info = nullptr)
+	inline std::string SlotPath(const Game& game, unsigned slot)
 	{
-		const std::string path = SlotPath(slot);
+		if (game.serial.empty() && game.crc == 0)
+			return {};
+		return VMManager::GetSaveStateFileName(game.serial.c_str(), game.crc, static_cast<s32>(slot));
+	}
+
+	inline bool SlotUsed(const Game& game, unsigned slot, struct stat* info = nullptr)
+	{
+		const std::string path = SlotPath(game, slot);
 		struct stat st = {};
 		const bool used = !path.empty() && stat(path.c_str(), &st) == 0 && st.st_size > 0;
 		if (info)
@@ -38,10 +51,10 @@ namespace PS4SaveStates
 	}
 
 	// "saved 5 min ago (48 MB)" or "empty". Relative age: the console's local time zone is not reliable here.
-	inline std::string SlotAge(unsigned slot)
+	inline std::string SlotAge(const Game& game, unsigned slot)
 	{
 		struct stat st = {};
-		if (!SlotUsed(slot, &st))
+		if (!SlotUsed(game, slot, &st))
 			return "empty";
 		const long long age = std::max<long long>(0, static_cast<long long>(time(nullptr)) - static_cast<long long>(st.st_mtime));
 		std::string when;
@@ -56,16 +69,17 @@ namespace PS4SaveStates
 		return fmt::format("saved {} ({} MB)", when, (static_cast<long long>(st.st_size) + (1 << 19)) >> 20);
 	}
 
-	inline std::string DescribeSlot(unsigned slot)
+	inline std::string DescribeSlot(const Game& game, unsigned slot)
 	{
-		return SlotUsed(slot) ? fmt::format("Slot {} {}.", slot, SlotAge(slot)) : fmt::format("Slot {} is empty.", slot);
+		return SlotUsed(game, slot) ? fmt::format("Slot {} {}.", slot, SlotAge(game, slot)) :
+		                              fmt::format("Slot {} is empty.", slot);
 	}
 
 	// Deletes the slot file and its backup. False with a message when the slot is empty or a file stays.
-	inline bool DeleteSlot(unsigned slot, std::string* message)
+	inline bool DeleteSlot(const Game& game, unsigned slot, std::string* message)
 	{
-		const std::string path = SlotPath(slot);
-		if (path.empty() || !SlotUsed(slot))
+		const std::string path = SlotPath(game, slot);
+		if (path.empty() || !SlotUsed(game, slot))
 		{
 			if (message)
 				*message = fmt::format("Slot {} is already empty.", slot);
@@ -80,4 +94,11 @@ namespace PS4SaveStates
 			                     fmt::format("Could not delete slot {} ({}).", slot, std::strerror(error));
 		return removed;
 	}
+
+	// The running game (emulator menu).
+	inline std::string SlotPath(unsigned slot) { return SlotPath(RunningGame(), slot); }
+	inline bool SlotUsed(unsigned slot, struct stat* info = nullptr) { return SlotUsed(RunningGame(), slot, info); }
+	inline std::string SlotAge(unsigned slot) { return SlotAge(RunningGame(), slot); }
+	inline std::string DescribeSlot(unsigned slot) { return DescribeSlot(RunningGame(), slot); }
+	inline bool DeleteSlot(unsigned slot, std::string* message) { return DeleteSlot(RunningGame(), slot, message); }
 } // namespace PS4SaveStates

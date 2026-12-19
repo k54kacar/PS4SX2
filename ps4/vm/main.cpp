@@ -252,7 +252,7 @@ static void ReadGameResolution()
 		MTGS::WaitGS(false, false, false);
 }
 
-// (AI-assisted) Save states (L3+R3 menu). PCSX2's own slot files in /data/PS4SX2/sstates
+// (AI-assisted) Save states (emulator menu). PCSX2's own slot files in /data/PS4SX2/sstates
 // ("<serial> (<crc>).NN.p2s"), written in the port's flat format (SaveState.cpp, eerec-282).
 // The Save and Load rows each have their own slot (Left/Right moves only the selected row's).
 static unsigned s_save_slot = 1;
@@ -346,7 +346,7 @@ void VMHostPoll()
 	++s_host_poll_calls;
 	// (AI-assisted) Paused/menu input must not be gated by EE cycles - otherwise
 	// the 16 ms paused loop (62 Hz) is throttled to one pad poll per 1024 calls
-	// ~16 seconds, appearing as a hang on L3+R3. Needs proper testing.
+	// ~16 seconds, appearing as a hang when opening the emulator menu. Needs proper testing.
 	const VMState vm_state_early = VMManager::GetState();
 	const bool is_paused_menu = (vm_state_early == VMState::Paused) || s_game_menu_open;
 	if (!is_paused_menu)
@@ -464,7 +464,8 @@ void VMHostPoll()
 	const u32 pressed = raw & ~s_previous_host_buttons;
 	s_previous_host_buttons = raw;
 	s_blocked_pad_buttons &= raw;
-	constexpr u32 menu_chord = ORBIS_PAD_BUTTON_L3 | ORBIS_PAD_BUTTON_R3;
+	// (AI-assisted) L1+R1+L3+R3: L3+R3 alone is a game control in some games (rage mode in God of War).
+	constexpr u32 menu_chord = ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_L3 | ORBIS_PAD_BUTTON_R3;
 	const bool chord_edge = (raw & menu_chord) == menu_chord && !s_menu_chord_latched;
 	const bool analog_left = pad_read && buttons.leftStick.x < 72;
 	const bool analog_right = pad_read && buttons.leftStick.x > 184;
@@ -536,7 +537,7 @@ void VMHostPoll()
 			MTGS::GetCurrentVsyncQueueSize());
 		ProbeLog("pause step: PublishGameMenu begin\n");
 		PublishGameMenu();
-		ProbeLog("Emulator menu: opened with L3+R3 total_ms=%.2f verbose=%d\n",
+		ProbeLog("Emulator menu: opened with L1+R1+L3+R3 total_ms=%.2f verbose=%d\n",
 			Common::Timer::ConvertValueToMilliseconds(Common::Timer::GetCurrentValue() - pause_t0), s_verbose_diag ? 1 : 0);
 		return;
 	}
@@ -582,7 +583,7 @@ void VMHostPoll()
 			s_game_menu_direction = navigation;
 			return;
 		}
-		// L3+R3 on the settings page resumes the game directly.
+		// The menu chord on the settings page resumes the game directly.
 		PS4Settings::Close();
 	}
 
@@ -1215,7 +1216,7 @@ static void* RunVM(void*)
 		s_blocked_pad_buttons = ~u32{0}; // Consume any launcher button still held.
 		s_menu_chord_latched = s_game_menu_open = false;
 		s_game_menu_selection = 0;
-		ProbeLog("Controller: OPTIONS=PS2 Start, touchpad=PS2 Select, L3+R3=emulator menu\n");
+		ProbeLog("Controller: OPTIONS=PS2 Start, touchpad=PS2 Select, L1+R1+L3+R3=emulator menu\n");
 		if (s_use_vulkan_selector)
 		{
 			PS4GameMenu::ShowLoading(100, "Ready");

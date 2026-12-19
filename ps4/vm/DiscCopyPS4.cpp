@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-3.0+
+// (AI-assisted) Disc -> ISO copy, see DiscCopyPS4.h. Needs proper testing on the console.
+#include "DiscCopyPS4.h"
+#include "ps4/core/ThreadAffinityPS4.h"
+
+#include "fmt/format.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+#include <vector>
+
+extern void ProbeLog(const char* format, ...);
+
+namespace PS4DiscCopy
+{
+	namespace
+	{
+		uint64_t NowUs()
+		{
+			return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now().time_since_epoch()).count());
+		}
+
+		std::string GB(uint64_t bytes)
+		{
+			return fmt::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+		}
+
+		std::string Minutes(double seconds)
+		{
+			if (seconds < 90.0)
+				return fmt::format("{:.0f} s", std::max(1.0, seconds));
+			return fmt::format("{:.0f} min", seconds / 60.0);
+		}
+
+		// File name from the database title ("God of War II"), or the serial for an unknown disc.
+		std::string FileStem(const std::string& title, const std::string& serial)
+		{
+			std::string stem = title.rfind("PS2 DVD - ", 0) == 0 ? serial : title;
+			for (char& c : stem)
+			{
+				if (std::strchr("/\\:*?\"<>|", c) || static_cast<unsigned char>(c) < 32)
+					c = ' ';
+			}
+			while (!stem.empty() && (stem.back() == ' ' || stem.back() == '.'))
+				stem.pop_back();
+			stem.erase(0, stem.find_first_not_of(' '));
+			if (stem.size() > 120)
+				stem.resize(120);
+			return stem.empty() ? (serial.empty() ? std::string("PS2 disc") : serial) : stem;
+		}
+
+		bool WriteAll(int fd, const uint8_t* data, size_t size)
+		{
+			while (size)
+			{
+				const ssize_t written = write(fd, data, size);
+				if (written < 0 && errno == EINTR)
+					continue;
+				if (written <= 0)
+					return false;
+				data += written;
+				size -= static_cast<size_t>(written);
+			}
+			return true;
+		}
+	} // namespace
+
+	Job::~Job()
+	{
+		if (m_active)
+		{
+			Cancel();
+			pthread_join(m_thread, nullptr);
+		}
+	}
+
+	bool Job::Start(std::unique_ptr<PS4Disc::Reader>& reader, const std::string& title, std::string& error)
+	{
+		if (m_active)
+		{
+			error = "A copy is already running.";
+			return false;
+		}
+		if (!reader)
+		{
+			error = "No disc detected. Insert a PS2 DVD and refresh.";
+			return false;
+		}
+		const PS4Disc::Info& info = reader->GetInfo();
+		mkdir(GamesDirectory, 0777); // usually there already
+		const std::string stem = FileStem(title, info.serial);
+		m_path = std::string(GamesDirectory) + "/" + stem + ".iso";
+		m_part_path = m_path + ".part";
+		m_serial = info.serial;
+		struct stat existing{};
+		if (stat(m_path.c_str(), &existing) == 0)
+		{
+			error = "Already copied: " + stem + ".iso is in the library.";
+			return false;
+		}
+		const uint64_t bytes = static_cast<uint64_t>(info.sectors) * 2048;
+		struct statvfs fs{};
+		if (statvfs(GamesDirectory, &fs) == 0)
+		{
+			const uint64_t block = fs.f_frsize ? fs.f_frsize : fs.f_bsize;
+			const uint64_t available = static_cast<uint64_t>(fs.f_bavail) * block;
+			ProbeLog("Disc copy: %s needs %llu bytes, %llu free on %s\n", info.serial.c_str(),
+				static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(available), GamesDirectory);
+			if (available < bytes + (64ull << 20))
+			{
+				error = "Not enough free space: the ISO needs " + GB(bytes) + ", " + GB(available) + " is free.";
+				return false;
+			}
+		}
+		else
+		{
+			ProbeLog("Disc copy: free space unknown (statvfs errno=%d); continuing\n", errno);
+		}
+
+		m_reader = std::move(reader);
+		m_sectors_total = info.sectors;
+		m_sectors_done.store(0, std::memory_order_relaxed);
+		m_cancel.store(false, std::memory_order_relaxed);
+		m_done.store(false, std::memory_order_relaxed);
+		m_succeeded = m_cancelled = false;
+		m_message.clear();
+		m_start_us = NowUs();
+		pthread_attr_t attr;
+		pthread_attr_init(&attr);
+		pthread_attr_setstacksize(&attr, 512 * 1024);
+		const int rc = pthread_create(&m_thread, &attr, &Job::Entry, this);
+		pthread_attr_destroy(&attr);
+		if (rc != 0)
+		{
+			reader = std::move(m_reader);
+			error = "Could not start the copy.";
+			return false;
+		}
+		m_active = true;
+		ProbeLog("Disc copy: started %s (%s, %u sectors, dual=%d) -> %s\n", info.serial.c_str(), title.c_str(),
+			info.sectors, info.dual_type, m_path.c_str());
+		return true;
+	}
+
+	void* Job::Entry(void* context)
+	{
+		PS4ThreadAffinity::ConfineCurrentThreadToHelperCores("PS4 disc copy");
+		static_cast<Job*>(context)->Run();
+		return nullptr;
+	}
+
+	void Job::Run()
+	{
+		const int fd = open(m_part_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+		if (fd < 0)
+		{
+			m_message = fmt::format("Could not create {} ({}).", m_part_path, std::strerror(errno));
+			ProbeLog("Disc copy: %s\n", m_message.c_str());
+			m_done.store(true, std::memory_order_release);
+			return;
+		}
+		const uint32_t chunk = std::min<uint32_t>(m_reader->CopyChunk(), 32);
+		std::vector<uint8_t> buffer(static_cast<size_t>(chunk) * 2048);
+		bool ok = true;
+		unsigned next_percent_log = 5;
+		for (uint32_t sector = 0; sector < m_sectors_total;)
+		{
+			if (m_cancel.load(std::memory_order_relaxed))
+			{
+				m_cancelled = true;
+				ok = false;
+				m_message = "Copy cancelled. Nothing was kept.";
+				break;
+			}
+			const uint32_t count = std::min(chunk, m_sectors_total - sector);
+			uint32_t bad = sector;
+			std::string error;
+			if (!m_reader->ReadForCopy(sector, count, buffer.data(), &bad, error))
+			{
+				ok = false;
+				m_message = fmt::format("Copy failed at sector {} of {} ({}%): {} Nothing was kept.", bad, m_sectors_total,
+					static_cast<unsigned>(static_cast<uint64_t>(bad) * 100 / m_sectors_total), error);
+				break;
+			}
+			if (!WriteAll(fd, buffer.data(), static_cast<size_t>(count) * 2048))
+			{
+				ok = false;
+				const int code = errno;
+				m_message = code == ENOSPC ? "The PS4 storage is full. Nothing was kept." :
+				                             fmt::format("Could not write the ISO ({}). Nothing was kept.", std::strerror(code));
+				break;
+			}
+			sector += count;
+			m_sectors_done.store(sector, std::memory_order_relaxed);
+			const unsigned percent = static_cast<unsigned>(static_cast<uint64_t>(sector) * 100 / m_sectors_total);
+			if (percent >= next_percent_log)
+			{
+				const double seconds = static_cast<double>(NowUs() - m_start_us) / 1e6;
+				ProbeLog("Disc copy: %u%% (%u/%u sectors) %.1f MB/s\n", percent, sector, m_sectors_total,
+					static_cast<double>(sector) * 2048.0 / (1024.0 * 1024.0) / std::max(seconds, 0.001));
+				next_percent_log = percent + 5;
+			}
+		}
+		if (ok && fsync(fd) != 0)
+		{
+			ok = false;
+			m_message = fmt::format("Could not finish the ISO ({}). Nothing was kept.", std::strerror(errno));
+		}
+		close(fd);
+		if (ok && std::rename(m_part_path.c_str(), m_path.c_str()) != 0)
+		{
+			ok = false;
+			m_message = fmt::format("Could not rename the ISO ({}). Nothing was kept.", std::strerror(errno));
+		}
+		if (!ok)
+		{
+			unlink(m_part_path.c_str());
+		}
+		else
+		{
+			const double seconds = static_cast<double>(NowUs() - m_start_us) / 1e6;
+			m_succeeded = true;
+			m_message = "Copied to " + m_path + " (" + GB(static_cast<uint64_t>(m_sectors_total) * 2048) + " in " +
+			            Minutes(seconds) + ").";
+		}
+		ProbeLog("Disc copy: %s\n", m_message.c_str());
+		m_reader.reset(); // release the drive before the menu probes it again
+		m_done.store(true, std::memory_order_release);
+	}
+
+	bool Job::Collect()
+	{
+		if (!m_active || !m_done.load(std::memory_order_acquire))
+			return false;
+		pthread_join(m_thread, nullptr);
+		m_active = false;
+		return true;
+	}
+
+	std::string Job::ProgressText() const
+	{
+		const uint32_t done = m_sectors_done.load(std::memory_order_relaxed);
+		const uint64_t done_bytes = static_cast<uint64_t>(done) * 2048;
+		const uint64_t total_bytes = static_cast<uint64_t>(m_sectors_total) * 2048;
+		const unsigned percent = m_sectors_total ? static_cast<unsigned>(static_cast<uint64_t>(done) * 100 / m_sectors_total) : 0;
+		const double seconds = static_cast<double>(NowUs() - m_start_us) / 1e6;
+		const double rate = seconds > 0.5 ? static_cast<double>(done_bytes) / seconds : 0.0;
+		std::string text = fmt::format("Copying to ISO: {}% ({} of {})", percent, GB(done_bytes), GB(total_bytes));
+		if (rate > 0.0 && done > 0)
+			text += fmt::format(", {:.1f} MB/s, about {} left", rate / (1024.0 * 1024.0),
+				Minutes(static_cast<double>(total_bytes - done_bytes) / rate));
+		if (m_cancel.load(std::memory_order_relaxed))
+			text += " - cancelling...";
+		return text;
+	}
+} // namespace PS4DiscCopy

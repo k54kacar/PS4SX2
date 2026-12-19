@@ -280,6 +280,10 @@ namespace PS4Settings
 		std::unique_ptr<INISettingsInterface> s_game_ini;
 		std::string s_game_title;
 		std::string s_game_id;
+		// (AI-assisted) The game the page is for; false running = opened from the library (Game settings
+		// page) for a game that is not started: values are saved and apply when the game starts.
+		PS4SaveStates::Game s_game;
+		bool s_game_running = false;
 		std::string s_status;
 		std::vector<Row> s_rows;
 		size_t s_selected = 0;
@@ -307,12 +311,16 @@ namespace PS4Settings
 			return std::find(list.begin(), list.end(), name) != list.end();
 		}
 
-		// The global switch a widescreen/no-interlacing patch follows (as the running game uses it).
+		// The global switch a widescreen/no-interlacing patch follows (as the running game uses it; from the
+		// library: the global value it will start with).
 		bool PatchGlobalSwitch(const PatchEntry& patch)
 		{
 			if (!patch.globally_toggleable)
 				return false;
-			return patch.name == "Widescreen 16:9" ? EmuConfig.EnableWideScreenPatches : EmuConfig.EnableNoInterlacingPatches;
+			const bool widescreen = patch.name == "Widescreen 16:9";
+			if (s_game_running)
+				return widescreen ? EmuConfig.EnableWideScreenPatches : EmuConfig.EnableNoInterlacingPatches;
+			return Host::GetBaseBoolSettingValue("EmuCore", widescreen ? "EnableWideScreenPatches" : "EnableNoInterlacingPatches", false);
 		}
 
 		bool PatchEnabled(const PatchEntry& patch, bool* overridden = nullptr)
@@ -340,7 +348,8 @@ namespace PS4Settings
 			ProbeLog("Game settings: patch '%s' %s\n", patch.name.c_str(), on ? "off" : "on");
 			ApplyGame(patch.name.c_str());
 			if (s_status.rfind("Could not", 0) != 0)
-				s_status = patch.name + (on ? " off" : " on") + " for this game. Patches that apply at boot need a game restart.";
+				s_status = patch.name + (on ? " off" : " on") + " for this game." +
+				           (s_game_running ? " Patches that apply at boot need a game restart." : " Applies when the game starts.");
 		}
 
 		void ResetPatch(const PatchEntry& patch)
@@ -428,8 +437,8 @@ namespace PS4Settings
 					Row row;
 					row.state_slot = slot;
 					row.label = "Save state slot " + std::to_string(slot);
-					row.value = PS4SaveStates::SlotAge(slot);
-					row.description = "Press X twice to delete this slot (and its backup). Saving and loading: L3+R3 menu.";
+					row.value = PS4SaveStates::SlotAge(s_game, slot);
+					row.description = "Press X twice to delete this slot (and its backup). Saving and loading: emulator menu (L1+R1+L3+R3).";
 					s_rows.push_back(std::move(row));
 				}
 			}
@@ -457,11 +466,13 @@ namespace PS4Settings
 					s_snapshot.title = s_scope == Scope::Global ? "Settings" : "Game settings";
 					s_snapshot.subtitle = s_scope == Scope::Global ?
 					                          "For every game. Stored in /data/PS4SX2/settings.ini; applies when a game starts." :
-					                          (s_game_title + "   " + s_game_id);
+					                          (s_game_title + "   " + s_game_id +
+					                              (s_game_running ? std::string() : std::string("   (not running: applies when it starts)")));
 					s_snapshot.status = s_status;
 					s_snapshot.hint = s_scope == Scope::Global ?
 					                      "Up/Down: select   Left/Right: change   X: back to default   Circle: back   L1/R1: other page" :
-					                      "Up/Down: select   Left/Right: change   X: use global value   Circle: back";
+					                  s_game_running ? "Up/Down: select   Left/Right: change   X: use global value   Circle: back" :
+					                                   "Up/Down: select   Left/Right: change   X: use global value   Circle: back   L1/R1: other page";
 					s_snapshot.rows = s_rows;
 					s_snapshot.selected = s_selected;
 				}
@@ -498,6 +509,13 @@ namespace PS4Settings
 				s_status = "Could not save " + s_game_ini->GetFileName();
 				ProbeLog("Game settings: save FAILED %s: %s\n", s_game_ini->GetFileName().c_str(),
 					error.GetDescription().c_str());
+				return;
+			}
+			if (!s_game_running)
+			{
+				// (AI-assisted) Library page: the game is not running; VMManager reads the file when it starts.
+				ProbeLog("Game settings: saved %s (game not running)\n", s_game_ini->GetFileName().c_str());
+				s_status = std::string(what) + " - saved for this game; applies when it starts.";
 				return;
 			}
 			const bool reloaded = VMManager::ReloadGameSettings();
@@ -649,42 +667,60 @@ namespace PS4Settings
 		Publish();
 	}
 
+	namespace
+	{
+		bool OpenGameScope(const std::string& serial, u32 crc, std::string title, bool running)
+		{
+			if (crc == 0)
+			{
+				ProbeLog("Game settings: no game CRC for '%s', page not opened\n", serial.c_str());
+				return false;
+			}
+			std::string path = VMManager::GetGameSettingsPath(serial, crc);
+			if (!FileSystem::FileExists(path.c_str()))
+			{
+				// VMManager also reads the older <CRC>.ini name; edit that file when it is the one in use.
+				std::string legacy = VMManager::GetGameSettingsPath({}, crc);
+				if (FileSystem::FileExists(legacy.c_str()))
+					path = std::move(legacy);
+			}
+			s_game_ini = std::make_unique<INISettingsInterface>(path);
+			s_game_ini->Load();
+			s_game_title = std::move(title);
+			s_game = {serial, crc};
+			s_game_running = running;
+			char id[64];
+			std::snprintf(id, sizeof(id), "%s  (CRC %08X)", serial.empty() ? "no serial" : serial.c_str(), crc);
+			s_game_id = id;
+			s_patches.clear();
+			u32 unlabelled = 0;
+			for (const Patch::PatchInfo& info : Patch::GetPatchInfo(serial, crc, false, false, &unlabelled))
+				s_patches.push_back({info.name, info.description, Patch::IsGloballyToggleablePatch(info)});
+			s_pending_delete_slot = 0;
+			s_scope = Scope::Game;
+			s_status.clear();
+			s_selected = 0;
+			BuildRows();
+			ProbeLog("Game settings: page opened for %s, file %s, %zu patch(es)%s\n", s_game_id.c_str(), path.c_str(),
+				s_patches.size(), running ? "" : " (from the library, game not running)");
+			Publish();
+			return true;
+		}
+	} // namespace
+
 	bool OpenGame()
 	{
-		const std::string serial = VMManager::GetDiscSerial();
-		const u32 crc = VMManager::GetDiscCRC();
-		if (crc == 0)
-		{
-			ProbeLog("Game settings: no game CRC yet, page not opened\n");
-			return false;
-		}
-		std::string path = VMManager::GetGameSettingsPath(serial, crc);
-		if (!FileSystem::FileExists(path.c_str()))
-		{
-			// VMManager also reads the older <CRC>.ini name; edit that file when it is the one in use.
-			std::string legacy = VMManager::GetGameSettingsPath({}, crc);
-			if (FileSystem::FileExists(legacy.c_str()))
-				path = std::move(legacy);
-		}
-		s_game_ini = std::make_unique<INISettingsInterface>(path);
-		s_game_ini->Load();
-		s_game_title = VMManager::GetTitle(true);
-		char id[64];
-		std::snprintf(id, sizeof(id), "%s  (CRC %08X)", serial.empty() ? "no serial" : serial.c_str(), crc);
-		s_game_id = id;
-		s_patches.clear();
-		u32 unlabelled = 0;
-		for (const Patch::PatchInfo& info : Patch::GetPatchInfo(serial, crc, false, false, &unlabelled))
-			s_patches.push_back({info.name, info.description, Patch::IsGloballyToggleablePatch(info)});
-		s_pending_delete_slot = 0;
-		s_scope = Scope::Game;
-		s_status.clear();
-		s_selected = 0;
-		BuildRows();
-		ProbeLog("Game settings: page opened for %s, file %s, %zu patch(es)\n", s_game_id.c_str(), path.c_str(),
-			s_patches.size());
-		Publish();
-		return true;
+		return OpenGameScope(VMManager::GetDiscSerial(), VMManager::GetDiscCRC(), VMManager::GetTitle(true), true);
+	}
+
+	bool OpenGameFor(const std::string& serial, u32 crc, const std::string& title)
+	{
+		return OpenGameScope(serial, crc, title, false);
+	}
+
+	bool IsGameOpen()
+	{
+		return s_scope == Scope::Game;
 	}
 
 	void Close()
@@ -752,12 +788,12 @@ namespace PS4Settings
 				{
 					// (AI-assisted) The first X asks, the second deletes the slot.
 					const unsigned slot = s_rows[s_selected].state_slot;
-					if (!PS4SaveStates::SlotUsed(slot))
+					if (!PS4SaveStates::SlotUsed(s_game, slot))
 						s_status = "Slot " + std::to_string(slot) + " is empty.";
 					else if (s_pending_delete_slot == slot)
 					{
 						std::string message;
-						PS4SaveStates::DeleteSlot(slot, &message);
+						PS4SaveStates::DeleteSlot(s_game, slot, &message);
 						s_status = message;
 						ProbeLog("Game settings: delete state slot=%u %s\n", slot, message.c_str());
 						s_pending_delete_slot = 0;

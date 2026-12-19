@@ -272,6 +272,14 @@ bool GameList::GetIsoSerialAndCRC(const std::string& path, s32* disc_type, std::
 	return true;
 }
 
+#ifdef PCSX2_PS4
+bool GameList::ReadDiscSerialAndCRC(const std::string& path, std::string* serial, u32* crc)
+{
+	s32 disc_type = 0;
+	return GetIsoSerialAndCRC(path, &disc_type, serial, crc);
+}
+#endif
+
 bool GameList::GetElfListEntry(const std::string& path, GameList::Entry* entry)
 {
 	ElfObject eo;

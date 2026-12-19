@@ -32,8 +32,14 @@ namespace PS4Disc
 		// A failed prefetch never marks the disc as failed; the game's own read reports errors.
 		void PrefetchAfter(uint32_t sector);
 		bool CheckMedia();
+		// (AI-assisted) Disc -> ISO copy (DiscCopyPS4.cpp): reads count (<= CopyChunk()) sectors straight from
+		// the drive, past the play cache, and retries each unreadable sector up to three times. On failure
+		// *bad_sector is the first sector that could not be read and error says why, in words for the menu.
+		bool ReadForCopy(uint32_t sector, uint32_t count, uint8_t* buffer, uint32_t* bad_sector, std::string& error);
+		uint32_t CopyChunk() const;
 
 	private:
+		friend bool Eject(std::string& error);
 		Reader();
 		struct Impl;
 		std::unique_ptr<Impl> m_impl;
@@ -41,4 +47,7 @@ namespace PS4Disc
 
 	// CPU thread only: transfer the menu's freshly probed handle into CDVD open.
 	void Prepare(std::unique_ptr<Reader> reader);
+	// (AI-assisted) Asks the drive to eject the disc (SCSI ALLOW MEDIUM REMOVAL, then START STOP UNIT with
+	// the eject bit). No Reader may be open. Whether the PS4 lets an app do this needs testing on the console.
+	bool Eject(std::string& error);
 } // namespace PS4Disc
