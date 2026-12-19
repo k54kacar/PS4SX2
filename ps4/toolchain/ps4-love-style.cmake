@@ -74,6 +74,21 @@ foreach (rule ".data" ".tdata" ".tbss")
     endif ()
     string(REPLACE "*(${rule})" "*(${rule} ${rule}.*)" PS4_LINK_SCRIPT_TEXT "${PS4_LINK_SCRIPT_TEXT}")
 endforeach ()
+# (AI-assisted) LLVM's writable profile sections (PlayTuned record builds, ps4/playtuned/README.md)
+# go inside .data. create-fself ends the data segment's file image at the end of .data, so as
+# orphans (even placed before .bss in the ELF) they were loaded as zeros on the console: PKG-28's
+# per-function records were empty. Inside .data the profile runtime's __start_/__stop_ symbols are
+# defined here. Normal builds have no such input sections; the symbols are then unused.
+set(PS4_PRF_RULES "*(.data .data.*)")
+foreach (prf cnts data bits vnds)
+    string(APPEND PS4_PRF_RULES
+        "\n\t\t. = ALIGN(16);\n\t\t__start___llvm_prf_${prf} = .;\n\t\tKEEP(*(__llvm_prf_${prf}))\n\t\t__stop___llvm_prf_${prf} = .;")
+endforeach ()
+string(FIND "${PS4_LINK_SCRIPT_TEXT}" "*(.data .data.*)" PS4_DATA_POS)
+if (PS4_DATA_POS EQUAL -1)
+    message(FATAL_ERROR "Unexpected ${PS4_LINK_SCRIPT_IN}: no '*(.data .data.*)' rule after patching")
+endif ()
+string(REPLACE "*(.data .data.*)" "${PS4_PRF_RULES}" PS4_LINK_SCRIPT_TEXT "${PS4_LINK_SCRIPT_TEXT}")
 file(WRITE ${PS4_LINK_SCRIPT} "${PS4_LINK_SCRIPT_TEXT}")
 string(REPLACE "${PS4_LINK_SCRIPT_IN}" "${PS4_LINK_SCRIPT}" CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
 if (NOT CMAKE_EXE_LINKER_FLAGS MATCHES "ps4-link.x")

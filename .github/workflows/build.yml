@@ -108,6 +108,9 @@ jobs:
           export PCSX2_VM_JIT=ON PCSX2_VM_FASTMEM=ON PCSX2_VM_MTVU=ON
           chmod +x "$OPENORBIS"/bin/*
           bash ps4/vm/build-wsl.sh 2 2>&1 | tee ci-output/compile.log
+          if [ "${PCSX2_VM_PGO:-OFF}" = record ]; then
+            python3 ps4/playtuned/check-elf.py ps4/vm/build/vm_boot ps4/vm/build/vm_boot.oelf | tee -a ci-output/compile.log
+          fi
           cp ps4/vm/build/{eboot.bin,vm_boot,vm_boot.oelf} ci-output/
           # (AI-assisted) PCSX2's game patch database (widescreen, no-interlacing, ...), read from
           # /app0/resources/patches.tar. libzip is stubbed on PS4, so this is an uncompressed ustar
