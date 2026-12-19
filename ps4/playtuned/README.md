@@ -16,6 +16,7 @@ recompilers at run time is not affected; the recompilers and the rest of the C++
 | `profile-runtime.cmake` | Builds LLVM's profile runtime for the console (record builds only). |
 | `standins.c` | The one function the runtime needs that the PS4 build leaves out. |
 | `merge_profiles.sh` | Merges the console's `.profraw` files into `ps4sx2.profdata.xz`. |
+| `check-elf.py` | CI check of a record build: the profile records lie inside the data the console loads. |
 
 ## Making new counts
 
@@ -33,6 +34,16 @@ recompilers at run time is not affected; the recompilers and the rest of the C++
 
 Counts stay useful while the code changes: functions that changed since the recording are compiled
 without counts (the warnings for that are off). Record again after big changes.
+
+## The counts in this folder (2026-12-19, PS4 fat)
+
+Six runs of the record build PKG-28, a few minutes each: Prince of Persia: Warrior Within, God of
+War II, 24: The Game, Spider-Man 2 and Enter the Matrix, merged with equal weight. In PKG-28 the
+per-function records (`__llvm_prf_data`) were loaded as zeros on the console (create-fself ends the
+data segment's file image at the end of `.data`; the section lay past it), so the files had valid
+counters and names but no records. The records were copied in from the same build's ELF, where
+they are intact, before merging. Record builds since then keep the sections inside `.data`
+(`ps4/toolchain/ps4-love-style.cmake`), and CI checks that with `check-elf.py`.
 
 ## Checking a build
 
