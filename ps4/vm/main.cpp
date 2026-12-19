@@ -616,6 +616,17 @@ void VMHostPoll()
 		if (!s_in_paused_loop)
 			return;
 		s_game_menu_direction = 0;
+		// Not while the BIOS is still starting the game (fast boot, ELF not entered yet): Spider-Man 2
+		// loaded from there ran on with broken VU1/GIF data ("GS packet size exceeded VU memory size")
+		// and never reached a frame (PKG-31 test). Loading once the game runs worked.
+		if (!VMManager::Internal::HasBootedELF())
+		{
+			s_state_status = "The game is still starting. Wait until it is running, then try again.";
+			ProbeLog("%s state: refused, the game ELF has not started yet (fast boot in progress=%d)\n",
+				row == RowSaveState ? "Save" : "Load", VMManager::Internal::IsFastBootInProgress() ? 1 : 0);
+			PublishGameMenu();
+			return;
+		}
 		if (row == RowSaveState)
 		{
 			SaveStateToCurrentSlot();
