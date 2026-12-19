@@ -34,6 +34,7 @@
 #include "ps4/core/TelemetryPS4.h"
 #include "PlayTunedPS4.h"
 #include "InGameMenuState.h"
+#include "SaveStateSlotsPS4.h"
 #include "fmt/format.h"
 #include <ctime>
 #include "ps4/core/IPUProfilePS4.h"
@@ -260,30 +261,18 @@ static std::string s_state_status;
 // True while VMHostPoll runs from RunVM's paused loop (outside VMManager::Execute).
 static bool s_in_paused_loop = false;
 
+// Square on the Save/Load rows deletes the row's slot after a second press (the first one asks).
+static unsigned s_pending_delete_slot = 0;
+static unsigned s_pending_delete_row = 0;
+
 static std::string StateSlotPath(unsigned slot)
 {
-	return VMManager::GetSaveStateFileName(VMManager::GetDiscSerial().c_str(), VMManager::GetDiscCRC(),
-		static_cast<s32>(slot));
+	return PS4SaveStates::SlotPath(slot);
 }
 
 static std::string DescribeStateSlot(unsigned slot)
 {
-	const std::string path = StateSlotPath(slot);
-	struct stat st = {};
-	if (path.empty() || stat(path.c_str(), &st) != 0 || st.st_size <= 0)
-		return fmt::format("Slot {} is empty.", slot);
-	// Relative age: the console's local time zone is not reliable here.
-	const long long age = std::max<long long>(0, static_cast<long long>(time(nullptr)) - static_cast<long long>(st.st_mtime));
-	std::string when;
-	if (age < 60)
-		when = "just now";
-	else if (age < 3600)
-		when = fmt::format("{} min ago", age / 60);
-	else if (age < 48 * 3600)
-		when = fmt::format("{} h ago", age / 3600);
-	else
-		when = fmt::format("{} days ago", age / 86400);
-	return fmt::format("Slot {} saved {} ({} MB).", slot, when, (st.st_size + (1 << 19)) >> 20);
+	return PS4SaveStates::DescribeSlot(slot);
 }
 
 static void PublishGameMenu()
@@ -609,6 +598,35 @@ void VMHostPoll()
 		s_game_menu_direction = 0;
 		return;
 	}
+	if ((pressed & ORBIS_PAD_BUTTON_SQUARE) && !cancel && (row == RowSaveState || row == RowLoadState))
+	{
+		// (AI-assisted) Delete the selected row's slot: the first Square asks, the second deletes.
+		const unsigned slot = row == RowSaveState ? s_save_slot : s_load_slot;
+		if (!PS4SaveStates::SlotUsed(slot))
+		{
+			s_state_status = fmt::format("Slot {} is empty.", slot);
+			s_pending_delete_slot = 0;
+		}
+		else if (s_pending_delete_slot == slot && s_pending_delete_row == row)
+		{
+			std::string message;
+			PS4SaveStates::DeleteSlot(slot, &message);
+			s_state_status = message;
+			s_pending_delete_slot = 0;
+			ProbeLog("Delete state: slot=%u %s\n", slot, message.c_str());
+		}
+		else
+		{
+			s_pending_delete_slot = slot;
+			s_pending_delete_row = row;
+			s_state_status = fmt::format("Press Square again to delete slot {}.", slot);
+		}
+		s_game_menu_direction = 0;
+		PublishGameMenu();
+		return;
+	}
+	if (pressed || chord_edge)
+		s_pending_delete_slot = 0; // any other button cancels a pending delete
 	if (confirm && !cancel && (row == RowSaveState || row == RowLoadState))
 	{
 		// (AI-assisted) Only from the paused loop in RunVM (outside VMManager::Execute), where

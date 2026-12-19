@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0+
 // (AI-assisted) PS4SX2 settings pages, see SettingsPS4.h. Needs proper testing on the console.
 #include "SettingsPS4.h"
+#include "SaveStateSlotsPS4.h"
 
 #include "GS/GS.h"
 #include "Host.h"
 #include "INISettingsInterface.h"
 #include "MTGS.h"
+#include "Patch.h"
 #include "VMManager.h"
 #include "common/Error.h"
 #include "common/FileSystem.h"
@@ -84,12 +86,15 @@ namespace PS4Settings
 						{4, "10:7", "10:7"}},
 					false},
 				{nullptr, "Widescreen patches",
-					"Use PCSX2's widescreen patch for the game when one exists. Set the aspect ratio to Auto or 16:9.",
+					"Use PCSX2's widescreen patch for every game that has one. Set the aspect ratio to Auto or 16:9. "
+					"Per game: Game settings > PATCHES.",
 					"EmuCore",
-					"EnableWideScreenPatches", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, false},
+					"EnableWideScreenPatches", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
 				{nullptr, "No-interlacing patches",
-					"Use PCSX2's no-interlacing patch when one exists: sharper picture, less flicker.", "EmuCore",
-					"EnableNoInterlacingPatches", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, false},
+					"Use PCSX2's no-interlacing patch for every game that has one: sharper picture, less flicker. "
+					"Per game: Game settings > PATCHES.",
+					"EmuCore",
+					"EnableNoInterlacingPatches", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
 				{nullptr, "Blending accuracy",
 					"Lower costs less GS-thread time (helps GS-bound games such as Spider-Man 2); higher fixes some "
 					"effects.",
@@ -250,6 +255,8 @@ namespace PS4Settings
 		{
 			bool header = false;
 			bool action = false;
+			int patch = -1; // (AI-assisted) index into s_patches (Game settings > PATCHES)
+			unsigned state_slot = 0; // (AI-assisted) 1..5: a save state slot (Game settings > SAVE STATES)
 			bool overridden = false; // set in settings.ini (global) or in the game file (game)
 			int option = -1;
 			std::string label;
@@ -277,9 +284,72 @@ namespace PS4Settings
 		std::vector<Row> s_rows;
 		size_t s_selected = 0;
 
+		// (AI-assisted) Game settings: the game's patches from PCSX2's patch database (patches.tar), as in
+		// PCSX2's Patches page. Enabled ones are listed in the game file, [Patches] Enable = <name>; the
+		// widescreen and no-interlacing patches follow the global switches unless [Patches] Disable lists them.
+		struct PatchEntry
+		{
+			std::string name;
+			std::string description;
+			bool globally_toggleable = false;
+		};
+		std::vector<PatchEntry> s_patches;
+		unsigned s_pending_delete_slot = 0; // X twice on a save state row deletes it
+
 		// Copied for the GS thread.
 		std::mutex s_snapshot_lock;
 		Snapshot s_snapshot;
+
+		void ApplyGame(const char* what);
+
+		bool ListContains(const std::vector<std::string>& list, const std::string& name)
+		{
+			return std::find(list.begin(), list.end(), name) != list.end();
+		}
+
+		// The global switch a widescreen/no-interlacing patch follows (as the running game uses it).
+		bool PatchGlobalSwitch(const PatchEntry& patch)
+		{
+			if (!patch.globally_toggleable)
+				return false;
+			return patch.name == "Widescreen 16:9" ? EmuConfig.EnableWideScreenPatches : EmuConfig.EnableNoInterlacingPatches;
+		}
+
+		bool PatchEnabled(const PatchEntry& patch, bool* overridden = nullptr)
+		{
+			const auto enabled = s_game_ini->GetStringList(Patch::PATCHES_CONFIG_SECTION, Patch::PATCH_ENABLE_CONFIG_KEY);
+			const auto disabled = s_game_ini->GetStringList(Patch::PATCHES_CONFIG_SECTION, Patch::PATCH_DISABLE_CONFIG_KEY);
+			const bool in_enabled = ListContains(enabled, patch.name);
+			const bool in_disabled = ListContains(disabled, patch.name);
+			if (overridden)
+				*overridden = in_enabled || in_disabled;
+			return in_enabled || (PatchGlobalSwitch(patch) && !in_disabled);
+		}
+
+		void TogglePatch(const PatchEntry& patch)
+		{
+			const char* section = Patch::PATCHES_CONFIG_SECTION;
+			const bool on = PatchEnabled(patch);
+			const bool global_on = PatchGlobalSwitch(patch);
+			s_game_ini->RemoveFromStringList(section, Patch::PATCH_ENABLE_CONFIG_KEY, patch.name.c_str());
+			s_game_ini->RemoveFromStringList(section, Patch::PATCH_DISABLE_CONFIG_KEY, patch.name.c_str());
+			if (on && global_on)
+				s_game_ini->AddToStringList(section, Patch::PATCH_DISABLE_CONFIG_KEY, patch.name.c_str());
+			else if (!on && !global_on)
+				s_game_ini->AddToStringList(section, Patch::PATCH_ENABLE_CONFIG_KEY, patch.name.c_str());
+			ProbeLog("Game settings: patch '%s' %s\n", patch.name.c_str(), on ? "off" : "on");
+			ApplyGame(patch.name.c_str());
+			if (s_status.rfind("Could not", 0) != 0)
+				s_status = patch.name + (on ? " off" : " on") + " for this game. Patches that apply at boot need a game restart.";
+		}
+
+		void ResetPatch(const PatchEntry& patch)
+		{
+			s_game_ini->RemoveFromStringList(Patch::PATCHES_CONFIG_SECTION, Patch::PATCH_ENABLE_CONFIG_KEY, patch.name.c_str());
+			s_game_ini->RemoveFromStringList(Patch::PATCHES_CONFIG_SECTION, Patch::PATCH_DISABLE_CONFIG_KEY, patch.name.c_str());
+			ProbeLog("Game settings: patch '%s' back to its default\n", patch.name.c_str());
+			ApplyGame(patch.name.c_str());
+		}
 
 		bool OptionVisible(const Option& option)
 		{
@@ -321,6 +391,47 @@ namespace PS4Settings
 					                             std::string("Global: ") + IndexLabel(option, base_index);
 				}
 				s_rows.push_back(std::move(row));
+			}
+
+			if (s_scope == Scope::Game)
+			{
+				Row patches_header;
+				patches_header.header = true;
+				patches_header.label = "PATCHES";
+				s_rows.push_back(std::move(patches_header));
+				if (s_patches.empty())
+				{
+					Row none;
+					none.header = true;
+					none.label = "No patches for this game in PCSX2's database.";
+					s_rows.push_back(std::move(none));
+				}
+				for (size_t i = 0; i < s_patches.size(); i++)
+				{
+					Row row;
+					row.patch = static_cast<int>(i);
+					row.label = s_patches[i].name;
+					row.description = s_patches[i].description.empty() ? "A patch from PCSX2's database." : s_patches[i].description;
+					if (s_patches[i].globally_toggleable)
+						row.description += "  (Follows the global switch in Settings unless set here.)";
+					bool overridden = false;
+					row.value = PatchEnabled(s_patches[i], &overridden) ? "On" : "Off";
+					row.overridden = overridden;
+					s_rows.push_back(std::move(row));
+				}
+				Row states_header;
+				states_header.header = true;
+				states_header.label = "SAVE STATES";
+				s_rows.push_back(std::move(states_header));
+				for (unsigned slot = 1; slot <= PS4SaveStates::SlotCount; slot++)
+				{
+					Row row;
+					row.state_slot = slot;
+					row.label = "Save state slot " + std::to_string(slot);
+					row.value = PS4SaveStates::SlotAge(slot);
+					row.description = "Press X twice to delete this slot (and its backup). Saving and loading: L3+R3 menu.";
+					s_rows.push_back(std::move(row));
+				}
 			}
 
 			Row reset;
@@ -490,6 +601,8 @@ namespace PS4Settings
 			}
 			else
 			{
+				s_game_ini->DeleteValue(Patch::PATCHES_CONFIG_SECTION, Patch::PATCH_ENABLE_CONFIG_KEY);
+				s_game_ini->DeleteValue(Patch::PATCHES_CONFIG_SECTION, Patch::PATCH_DISABLE_CONFIG_KEY);
 				ProbeLog("Game settings: all options use the global values\n");
 				ApplyGame("All game settings cleared");
 			}
@@ -559,11 +672,17 @@ namespace PS4Settings
 		char id[64];
 		std::snprintf(id, sizeof(id), "%s  (CRC %08X)", serial.empty() ? "no serial" : serial.c_str(), crc);
 		s_game_id = id;
+		s_patches.clear();
+		u32 unlabelled = 0;
+		for (const Patch::PatchInfo& info : Patch::GetPatchInfo(serial, crc, false, false, &unlabelled))
+			s_patches.push_back({info.name, info.description, Patch::IsGloballyToggleablePatch(info)});
+		s_pending_delete_slot = 0;
 		s_scope = Scope::Game;
 		s_status.clear();
 		s_selected = 0;
 		BuildRows();
-		ProbeLog("Game settings: page opened for %s, file %s\n", s_game_id.c_str(), path.c_str());
+		ProbeLog("Game settings: page opened for %s, file %s, %zu patch(es)\n", s_game_id.c_str(), path.c_str(),
+			s_patches.size());
 		Publish();
 		return true;
 	}
@@ -584,6 +703,8 @@ namespace PS4Settings
 			return false;
 
 		const auto selectable = [](size_t index) { return !s_rows[index].header; };
+		if (input != Input::Confirm)
+			s_pending_delete_slot = 0;
 		switch (input)
 		{
 			case Input::Cancel:
@@ -619,10 +740,41 @@ namespace PS4Settings
 					ChangeOption(static_cast<size_t>(s_rows[s_selected].option), input == Input::Left ? -1 : 1);
 					BuildRows();
 				}
+				else if (s_rows[s_selected].patch >= 0)
+				{
+					TogglePatch(s_patches[static_cast<size_t>(s_rows[s_selected].patch)]);
+					BuildRows();
+				}
 				break;
 
 			case Input::Confirm:
-				if (s_rows[s_selected].action)
+				if (s_rows[s_selected].state_slot != 0)
+				{
+					// (AI-assisted) The first X asks, the second deletes the slot.
+					const unsigned slot = s_rows[s_selected].state_slot;
+					if (!PS4SaveStates::SlotUsed(slot))
+						s_status = "Slot " + std::to_string(slot) + " is empty.";
+					else if (s_pending_delete_slot == slot)
+					{
+						std::string message;
+						PS4SaveStates::DeleteSlot(slot, &message);
+						s_status = message;
+						ProbeLog("Game settings: delete state slot=%u %s\n", slot, message.c_str());
+						s_pending_delete_slot = 0;
+						BuildRows();
+						break;
+					}
+					else
+					{
+						s_status = "Press X again to delete save state slot " + std::to_string(slot) + ".";
+						s_pending_delete_slot = slot;
+						Publish();
+						return true;
+					}
+				}
+				else if (s_rows[s_selected].patch >= 0)
+					ResetPatch(s_patches[static_cast<size_t>(s_rows[s_selected].patch)]);
+				else if (s_rows[s_selected].action)
 					ResetAll();
 				else if (s_rows[s_selected].option >= 0)
 					ResetOption(static_cast<size_t>(s_rows[s_selected].option));
@@ -688,7 +840,9 @@ namespace PS4Settings
 			if (row.action)
 				continue;
 
-			const std::string value = selected ? ("<  " + row.value + "  >") : row.value;
+			// Save state rows have no values to step through: X deletes (twice).
+			const std::string value = selected ? (row.state_slot != 0 ? row.value + "   X: delete" : "<  " + row.value + "  >") :
+			                                     row.value;
 			const float width = font->CalcTextSizeA(24.0f * scale, FLT_MAX, 0.0f, value.c_str()).x;
 			const ImVec2 value_pos = point(1790, y + 10);
 			draw->AddText(font, 24.0f * scale, ImVec2(value_pos.x - width, value_pos.y),

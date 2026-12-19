@@ -878,7 +878,7 @@ namespace PS4GameMenu
 				if (stat(PS4Smb::ConfigFile, &config) == 0 && s_network_scan.Start())
 					status = "Reading the network share...";
 			}
-			else if (view == LibraryView::Settings)
+			else if (view == LibraryView::Settings && !PS4Settings::IsOpen())
 			{
 				// (AI-assisted) The settings panel opens as soon as the page is chosen; Circle goes back
 				// to the sidebar and L1/R1 to the neighbouring page.
@@ -1547,7 +1547,8 @@ namespace PS4GameMenu
 				"Left/Right: change value or slot   |   Resolution range: 1x-%ux (this session; Game settings saves it)", max_upscale);
 		draw->AddText(font, 17.0f * scale, point(138, 852), muted, hint);
 		draw->AddText(font, 17.0f * scale, point(138, 878), muted, "3x and above is experimental and intended for PS4 Pro only.");
-		draw->AddText(font, 17.0f * scale, point(138, 904), muted, "Up/Down: select   Left/Right: change   X: confirm   Circle: resume");
+		draw->AddText(font, 17.0f * scale, point(138, 904), muted,
+			"Up/Down: select   Left/Right: change   X: confirm   Square: delete slot   Circle: resume");
 			image("controle_x", 1480, 960, 30, 30);
 			draw->AddText(font, 20.0f * scale, point(1524, 965), white, "Confirm");
 			image("controle_bola", 1690, 960, 30, 30);
