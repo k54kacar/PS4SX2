@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <pthread.h>
 #include <string>
@@ -304,7 +305,7 @@ namespace
 			pthread_mutex_lock(&s_mutex);
 			while (s_count == 0 && !s_stopping)
 				pthread_cond_wait(&s_ready, &s_mutex);
-			if (s_count == 0 && s_stopping)
+			if (s_stopping)
 			{
 				pthread_mutex_unlock(&s_mutex);
 				break;
@@ -329,11 +330,26 @@ namespace
 					{
 						// still count as dropped after failed reconnect
 					}
-					// Backoff
-					struct timespec ts{};
-					ts.tv_sec = reconnect_ms / 1000;
-					ts.tv_nsec = (reconnect_ms % 1000) * 1000000L;
-					nanosleep(&ts, nullptr);
+					// Backoff; (AI-assisted) a stop request wakes the worker instead of waiting it out.
+					{
+						struct timespec deadline{};
+						clock_gettime(CLOCK_REALTIME, &deadline);
+						deadline.tv_sec += reconnect_ms / 1000;
+						deadline.tv_nsec += (reconnect_ms % 1000) * 1000000L;
+						if (deadline.tv_nsec >= 1000000000L)
+						{
+							deadline.tv_sec++;
+							deadline.tv_nsec -= 1000000000L;
+						}
+						pthread_mutex_lock(&s_mutex);
+						while (!s_stopping && pthread_cond_timedwait(&s_ready, &s_mutex, &deadline) == 0)
+						{
+						}
+						const bool stopping = s_stopping;
+						pthread_mutex_unlock(&s_mutex);
+						if (stopping)
+							break;
+					}
 					reconnect_ms = std::min(reconnect_ms * 2, kReconnectMaxMs);
 
 					// Put entry back if it's important, else drop
@@ -445,6 +461,14 @@ namespace PS4Telemetry
 
 	bool Start()
 	{
+		// (AI-assisted) Opt-in: without /data/PS4SX2/telemetry.conf there is no PC debug server to
+		// talk to. The old default (192.168.0.8) made every log line wait for a dead host, and
+		// exiting waited for the whole queue (minutes of black screen).
+		if (access(kConfigPath, F_OK) != 0)
+		{
+			ProbeLog("Telemetry: off (create %s with 'host=PC_IP port=19423' to enable)\n", kConfigPath);
+			return false;
+		}
 		LoadConfig();
 		s_boot_tick = Common::Timer::GetCurrentValue();
 		s_boot_tick_valid = true;
@@ -477,18 +501,24 @@ namespace PS4Telemetry
 	{
 		if (!s_thread_running)
 			return;
+		const Common::Timer::Value stop_start = Common::Timer::GetCurrentValue();
 		pthread_mutex_lock(&s_mutex);
 		s_stopping = true;
-		pthread_cond_signal(&s_ready);
+		// (AI-assisted) Drop what is still queued: with an unreachable PC each frame cost a connect
+		// timeout plus back-off, so the exit waited for minutes.
+		s_dropped += s_count;
+		s_count = 0;
+		pthread_cond_broadcast(&s_ready);
 		pthread_mutex_unlock(&s_mutex);
 		pthread_join(s_thread, nullptr);
 		s_thread_running = false;
+		const double stop_ms = Common::Timer::ConvertValueToMilliseconds(Common::Timer::GetCurrentValue() - stop_start);
 
 		char summary[512];
 		int len = snprintf(summary, sizeof(summary),
-			"Telemetry: stopped sent=%llu dropped=%llu errors=%llu connects=%llu/%llu host=%s:%d\n",
+			"Telemetry: stopped sent=%llu dropped=%llu errors=%llu connects=%llu/%llu host=%s:%d stop_ms=%.1f\n",
 			s_sent, s_dropped, s_send_errors, s_connect_ok, s_connect_attempts,
-			s_host.c_str(), s_port);
+			s_host.c_str(), s_port, stop_ms);
 		if (len > 0)
 			ProbeLog("%.*s", len, summary);
 	}
