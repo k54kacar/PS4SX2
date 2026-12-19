@@ -12,11 +12,13 @@
 #include <cstring>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <unistd.h>
 #include <vector>
 
 extern void ProbeLog(const char* format, ...);
+// libkernel's FreeBSD fstatfs. OpenOrbis' statvfs() calls statfs() into a stack buffer and never fills the
+// caller's struct, so it always reported 0 bytes free (PKG-42).
+extern "C" int _fstatfs(int fd, void* buffer);
 
 namespace PS4DiscCopy
 {
@@ -55,6 +57,39 @@ namespace PS4DiscCopy
 			if (stem.size() > 120)
 				stem.resize(120);
 			return stem.empty() ? (serial.empty() ? std::string("PS2 disc") : serial) : stem;
+		}
+
+		// (AI-assisted) Free bytes for an unprivileged user, from the FreeBSD struct statfs: f_version (u32),
+		// f_type (u32), f_flags, f_bsize, f_iosize, f_blocks, f_bfree (u64), f_bavail (i64). These first
+		// fields have the same layout in every FreeBSD since 5.x. False when the answer looks wrong.
+		bool FreeBytes(const char* directory, uint64_t* available)
+		{
+			const int fd = open(directory, O_RDONLY);
+			if (fd < 0)
+			{
+				ProbeLog("Disc copy: open %s for statfs failed errno=%d\n", directory, errno);
+				return false;
+			}
+			alignas(8) uint8_t buffer[4096] = {};
+			const int result = _fstatfs(fd, buffer);
+			const int error = errno;
+			close(fd);
+			uint32_t version = 0;
+			uint64_t bsize = 0, blocks = 0, bfree = 0;
+			int64_t bavail = 0;
+			std::memcpy(&version, buffer + 0, 4);
+			std::memcpy(&bsize, buffer + 16, 8);
+			std::memcpy(&blocks, buffer + 32, 8);
+			std::memcpy(&bfree, buffer + 40, 8);
+			std::memcpy(&bavail, buffer + 48, 8);
+			ProbeLog("Disc copy: fstatfs(%s)=%d errno=%d version=%08x bsize=%llu blocks=%llu bfree=%llu bavail=%lld\n",
+				directory, result, result == 0 ? 0 : error, version, static_cast<unsigned long long>(bsize),
+				static_cast<unsigned long long>(blocks), static_cast<unsigned long long>(bfree), static_cast<long long>(bavail));
+			if (result != 0 || version != 0x20030518u || bsize == 0 || bsize > (1u << 20) || blocks == 0 ||
+				bavail < 0 || static_cast<uint64_t>(bavail) > blocks)
+				return false;
+			*available = static_cast<uint64_t>(bavail) * bsize;
+			return true;
 		}
 
 		bool WriteAll(int fd, const uint8_t* data, size_t size)
@@ -107,11 +142,9 @@ namespace PS4DiscCopy
 			return false;
 		}
 		const uint64_t bytes = static_cast<uint64_t>(info.sectors) * 2048;
-		struct statvfs fs{};
-		if (statvfs(GamesDirectory, &fs) == 0)
+		uint64_t available = 0;
+		if (FreeBytes(GamesDirectory, &available))
 		{
-			const uint64_t block = fs.f_frsize ? fs.f_frsize : fs.f_bsize;
-			const uint64_t available = static_cast<uint64_t>(fs.f_bavail) * block;
 			ProbeLog("Disc copy: %s needs %llu bytes, %llu free on %s\n", info.serial.c_str(),
 				static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(available), GamesDirectory);
 			if (available < bytes + (64ull << 20))
@@ -122,7 +155,8 @@ namespace PS4DiscCopy
 		}
 		else
 		{
-			ProbeLog("Disc copy: free space unknown (statvfs errno=%d); continuing\n", errno);
+			// Unknown: copy anyway; a full storage stops the copy with "storage is full" (ENOSPC).
+			ProbeLog("Disc copy: free space unknown; continuing\n");
 		}
 
 		m_reader = std::move(reader);

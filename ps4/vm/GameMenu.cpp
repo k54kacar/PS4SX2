@@ -65,10 +65,9 @@ namespace PS4GameMenu
 			Disc,
 			Recent,
 			Favorites,
-			GameSettings, // (AI-assisted) all games; X opens a game's settings without starting it
 			Settings,
 		};
-		constexpr unsigned ViewCount = 6;
+		constexpr unsigned ViewCount = 5;
 		struct CoverImage
 		{
 			std::string path;
@@ -297,7 +296,7 @@ namespace PS4GameMenu
 			if (!s_ui_images.empty())
 				return;
 			static constexpr const char* names[] = {
-				"menu_logo", "menu_biblioteca", "menu_disc", "menu_recentes", "menu_favoritos", "menu_jogo_config", "menu_configuracoes", "status_controle",
+				"menu_logo", "menu_biblioteca", "menu_disc", "menu_recentes", "menu_favoritos", "menu_configuracoes", "status_controle",
 				"controle_x", "controle_bola", "controle_options", "controle_quadrado", "controle_triangulo", "controle_l1", "controle_r1",
 				"navegacao_esquerda", "navegacao_direita", "loading_carousel_1", "loading_carousel_2",
 				"loading_carousel_3", "loading_carousel_4"};
@@ -476,7 +475,7 @@ namespace PS4GameMenu
 					}
 				}
 			}
-			else if (view == LibraryView::Library || view == LibraryView::Favorites || view == LibraryView::GameSettings)
+			else if (view == LibraryView::Library || view == LibraryView::Favorites)
 			{
 				for (Item item : library)
 				{
@@ -890,15 +889,13 @@ namespace PS4GameMenu
 				else if (!disc_probe.active) probe_disc(false);
 				else status = "Checking physical DVD...";
 			}
-			else if ((view == LibraryView::Library || view == LibraryView::GameSettings) && !network_requested)
+			else if (view == LibraryView::Library && !network_requested)
 			{
 				network_requested = true;
 				struct stat config{};
 				if (stat(PS4Smb::ConfigFile, &config) == 0 && s_network_scan.Start())
 					status = "Reading the network share...";
 			}
-			if (view == LibraryView::GameSettings && status.empty())
-				status = "Choose a game and press X to change its settings without starting it.";
 			else if (view == LibraryView::Settings && !PS4Settings::IsOpen())
 			{
 				// (AI-assisted) The settings panel opens as soon as the page is chosen; Circle goes back
@@ -955,8 +952,7 @@ namespace PS4GameMenu
 					selected = old_item == items.end() ? std::min(selected, items.size() - 1) : static_cast<size_t>(old_item - items.begin());
 					Publish(items, view);
 					pump_library_cover();
-					if ((view == LibraryView::Library || view == LibraryView::GameSettings) &&
-						(status.empty() || status == "Reading the network share..."))
+					if (view == LibraryView::Library && (status.empty() || status == "Reading the network share..."))
 						status = network_status;
 					ProbeLog("Game menu: %s\n", network_status.c_str());
 				}
@@ -1305,6 +1301,52 @@ namespace PS4GameMenu
 					disc_status = status;
 				}
 			}
+			if ((pressed & ORBIS_PAD_BUTTON_OPTIONS) && view != LibraryView::Disc && view != LibraryView::Settings && !sidebar_focused)
+			{
+				// (AI-assisted) Open the chosen game's settings page. The game file is named after the serial
+				// and the ELF CRC; network games read them from the share now (local ones at the scan).
+				Item& chosen = items[selected];
+				if (chosen.path.empty())
+					status = "No game is available in this view.";
+				else if (chosen.platform == GamePlatform::PS1)
+					status = "Game settings are for PS2 games.";
+				else
+				{
+					std::string serial = chosen.serial;
+					u32 crc = chosen.crc;
+					if (crc == 0)
+					{
+						Present(selected, chosen.network ? "Reading the game from the network share..." : "Reading the game...",
+							connected, false, false, false);
+						std::string read_serial;
+						if (GameList::ReadDiscSerialAndCRC(chosen.path, &read_serial, &crc) && crc != 0)
+						{
+							if (!read_serial.empty())
+								serial = read_serial;
+							for (Item& entry : library)
+							{
+								if (entry.path == chosen.path)
+								{
+									entry.crc = crc;
+									entry.serial = serial;
+								}
+							}
+							chosen.crc = crc;
+							chosen.serial = serial;
+						}
+						ProbeLog("Game menu: game settings id %s -> serial=%s crc=%08X\n", chosen.path.c_str(), serial.c_str(), crc);
+					}
+					if (crc == 0)
+						status = "Could not read this game's serial and CRC (needed for its settings).";
+					else if (PS4Settings::OpenGameFor(serial, crc, chosen.name))
+						status.clear();
+					else
+						status = "Could not open the settings for this game.";
+				}
+				Present(selected, status, connected, false, false, false);
+				Threading::Sleep(16);
+				continue;
+			}
 			if ((pressed & ORBIS_PAD_BUTTON_SQUARE) && !sidebar_focused && view != LibraryView::Disc)
 			{
 				const std::string selected_path = items[selected].path;
@@ -1339,53 +1381,7 @@ namespace PS4GameMenu
 					sidebar_focused = false;
 					continue;
 				}
-				if (view == LibraryView::GameSettings)
-				{
-					// (AI-assisted) Open the chosen game's settings page. The game file is named after the serial
-					// and the ELF CRC; network games read them from the share now (local ones at the scan).
-					Item& chosen = items[selected];
-					if (chosen.path.empty())
-						status = "No game is available in this view.";
-					else if (chosen.platform == GamePlatform::PS1)
-						status = "Game settings are for PS2 games.";
-					else
-					{
-						std::string serial = chosen.serial;
-						u32 crc = chosen.crc;
-						if (crc == 0)
-						{
-							Present(selected, chosen.network ? "Reading the game from the network share..." : "Reading the game...",
-								connected, false, false, false);
-							std::string read_serial;
-							if (GameList::ReadDiscSerialAndCRC(chosen.path, &read_serial, &crc) && crc != 0)
-							{
-								if (!read_serial.empty())
-									serial = read_serial;
-								for (Item& entry : library)
-								{
-									if (entry.path == chosen.path)
-									{
-										entry.crc = crc;
-										entry.serial = serial;
-									}
-								}
-								chosen.crc = crc;
-								chosen.serial = serial;
-							}
-							ProbeLog("Game menu: game settings id %s -> serial=%s crc=%08X\n", chosen.path.c_str(), serial.c_str(), crc);
-						}
-						if (crc == 0)
-							status = "Could not read this game's serial and CRC (needed for its settings).";
-						else if (PS4Settings::OpenGameFor(serial, crc, chosen.name))
-							status.clear();
-						else
-							status = "Could not open the settings for this game.";
-					}
-					Present(selected, status, connected, false, false, false);
-					Threading::Sleep(16);
-					continue;
-				}
-				if (disc_copy.Active() && view != LibraryView::GameSettings)
+				if (disc_copy.Active())
 				{
 					// (AI-assisted) The copy holds the drive and the storage; a game would compete with it.
 					status = "A disc is being copied (Disc page). Wait for it, or cancel it there with Square.";
@@ -1820,8 +1816,8 @@ namespace PS4GameMenu
 		}
 		// The sidebar changes the data source while retaining the same grid.
 		static constexpr const char* sidebar_icons[] = {
-			"menu_biblioteca", "menu_disc", "menu_recentes", "menu_favoritos", "menu_jogo_config", "menu_configuracoes"};
-		static constexpr const char* sidebar_labels[] = {"Library", "Disc", "Recent", "Favorites", "Game settings", "Settings"};
+			"menu_biblioteca", "menu_disc", "menu_recentes", "menu_favoritos", "menu_configuracoes"};
+		static constexpr const char* sidebar_labels[] = {"Library", "Disc", "Recent", "Favorites", "Settings"};
 		const unsigned active_view = static_cast<unsigned>(s_library_view);
 		for (unsigned i = 0; i < ViewCount; ++i)
 		{
@@ -1940,7 +1936,7 @@ namespace PS4GameMenu
 		if (!s_status.empty())
 			text(346, 936, 17, accent, fit(s_status, 17, 1496).c_str());
 		image("controle_x", 346, 1001, 30, 30);
-		text(384, 1023, 16, white, s_library_view == LibraryView::GameSettings ? "Settings" : "Start");
+		text(384, 1023, 16, white, "Start");
 		image("controle_quadrado", 500, 1001, 30, 30);
 		if (disc_view)
 		{
@@ -1958,10 +1954,13 @@ namespace PS4GameMenu
 		{
 			text(538, 1023, 16, current.path.empty() ? muted : white,
 				current.favorite ? "Remove favorite" : "Add favorite");
-			image("controle_triangulo", 760, 1001, 30, 30);
-			text(798, 1023, 16, white, "Refresh library");
-			image("controle_bola", 1035, 1001, 30, 30);
-			text(1073, 1023, 16, muted, "Exit");
+			image("controle_triangulo", 700, 1001, 30, 30);
+			text(738, 1023, 16, white, "Refresh library");
+			// (AI-assisted) Options: the selected game's settings, without starting it.
+			image("controle_options", 900, 1001, 42, 30);
+			text(950, 1023, 16, current.path.empty() ? muted : white, "Game settings");
+			image("controle_bola", 1090, 1001, 30, 30);
+			text(1128, 1023, 16, muted, "Exit");
 		}
 		// (AI-assisted) L1/R1 switch pages from anywhere (also from the settings panel).
 		image("controle_l1", 1250, 1001, 30, 30);
