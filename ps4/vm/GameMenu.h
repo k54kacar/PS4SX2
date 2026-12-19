@@ -15,5 +15,8 @@ namespace PS4GameMenu
 	void HideLoading();
 	// CPU thread: publish the pause panel and request a presentation while paused.
 	void SetInGameMenu(bool visible, unsigned selected, unsigned upscale = 1, unsigned max_upscale = 1,
-		unsigned aspect = 1, bool show_performance_overlay = true);
+		unsigned aspect = 1, bool show_performance_overlay = true, unsigned state_slot = 1);
+	// CPU thread: text for the Save/Load state rows (the slot's age, or empty) and the last result
+	// ("Saved to slot 2"); shown with the next SetInGameMenu.
+	void SetInGameStateText(std::string slot_info, std::string status);
 } // namespace PS4GameMenu

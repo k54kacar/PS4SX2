@@ -33,6 +33,9 @@
 #include "ps4/core/ProbeLoggerPS4.h"
 #include "ps4/core/TelemetryPS4.h"
 #include "PlayTunedPS4.h"
+#include "InGameMenuState.h"
+#include "fmt/format.h"
+#include <ctime>
 #include "ps4/core/IPUProfilePS4.h"
 #include "ps4/core/EEEventProfilePS4.h"
 #include "ps4/core/EEHotspotsPS4.h"
@@ -248,10 +251,77 @@ static void ReadGameResolution()
 		MTGS::WaitGS(false, false, false);
 }
 
+// (AI-assisted) Save states (L3+R3 menu). PCSX2's own slot files in /data/PS4SX2/sstates
+// ("<serial> (<crc>).NN.p2s"), written in the port's flat format (SaveState.cpp, eerec-282).
+static unsigned s_state_slot = 1;
+static std::string s_state_status;
+// True while VMHostPoll runs from RunVM's paused loop (outside VMManager::Execute).
+static bool s_in_paused_loop = false;
+
+static std::string StateSlotPath(unsigned slot)
+{
+	return VMManager::GetSaveStateFileName(VMManager::GetDiscSerial().c_str(), VMManager::GetDiscCRC(),
+		static_cast<s32>(slot));
+}
+
+static std::string DescribeStateSlot(unsigned slot)
+{
+	const std::string path = StateSlotPath(slot);
+	struct stat st = {};
+	if (path.empty() || stat(path.c_str(), &st) != 0 || st.st_size <= 0)
+		return fmt::format("Slot {} is empty.", slot);
+	// Relative age: the console's local time zone is not reliable here.
+	const long long age = std::max<long long>(0, static_cast<long long>(time(nullptr)) - static_cast<long long>(st.st_mtime));
+	std::string when;
+	if (age < 60)
+		when = "just now";
+	else if (age < 3600)
+		when = fmt::format("{} min ago", age / 60);
+	else if (age < 48 * 3600)
+		when = fmt::format("{} h ago", age / 3600);
+	else
+		when = fmt::format("{} days ago", age / 86400);
+	return fmt::format("Slot {} saved {} ({} MB).", slot, when, (st.st_size + (1 << 19)) >> 20);
+}
+
 static void PublishGameMenu()
 {
+	PS4GameMenu::SetInGameStateText(DescribeStateSlot(s_state_slot), s_state_status);
 	PS4GameMenu::SetInGameMenu(s_game_menu_open, s_game_menu_selection, s_game_upscale, s_max_game_upscale,
-		s_game_aspect, s_game_show_performance_overlay);
+		s_game_aspect, s_game_show_performance_overlay, s_state_slot);
+}
+
+static void SaveStateToCurrentSlot()
+{
+	const unsigned slot = s_state_slot;
+	s_state_status = fmt::format("Saving to slot {}...", slot);
+	PublishGameMenu();
+	const auto t0 = Common::Timer::GetCurrentValue();
+	std::string error;
+	VMManager::SaveStateToSlot(static_cast<s32>(slot), false,
+		[&error](const std::string& message) { error = message.empty() ? "unknown error" : message; });
+	const double ms = Common::Timer::ConvertValueToMilliseconds(Common::Timer::GetCurrentValue() - t0);
+	if (error.empty())
+		s_state_status = fmt::format("Saved to slot {}.", slot);
+	else
+		s_state_status = fmt::format("Save failed: {}", error);
+	ProbeLog("Save state: slot=%u %s (%.0f ms) file=%s\n", slot, error.empty() ? "saved" : error.c_str(), ms,
+		StateSlotPath(slot).c_str());
+}
+
+static bool LoadStateFromCurrentSlot()
+{
+	const unsigned slot = s_state_slot;
+	s_state_status = fmt::format("Loading slot {}...", slot);
+	PublishGameMenu();
+	const auto t0 = Common::Timer::GetCurrentValue();
+	Error error;
+	const bool ok = VMManager::LoadStateFromSlot(static_cast<s32>(slot), false, &error);
+	const double ms = Common::Timer::ConvertValueToMilliseconds(Common::Timer::GetCurrentValue() - t0);
+	s_state_status = ok ? fmt::format("Loaded slot {}.", slot) :
+	                      fmt::format("Load failed: {}", error.GetDescription());
+	ProbeLog("Load state: slot=%u %s (%.0f ms)\n", slot, ok ? "loaded" : error.GetDescription().c_str(), ms);
+	return ok;
 }
 
 namespace ImGuiManager
@@ -422,6 +492,7 @@ void VMHostPoll()
 		s_game_menu_open = true;
 		s_game_menu_selection = 0;
 		s_game_menu_direction = 0;
+		s_state_status.clear();
 		s_game_menu_next_repeat = elapsed;
 	}
 	if (!pad_read || s_game_menu_open || vm_state == VMState::Paused)
@@ -524,9 +595,11 @@ void VMHostPoll()
 		PS4Settings::Close();
 	}
 
+	using namespace PS4GameMenu;
 	const bool cancel = (pressed & ORBIS_PAD_BUTTON_CIRCLE) != 0 || chord_edge;
 	const bool confirm = (pressed & ORBIS_PAD_BUTTON_CROSS) != 0;
-	if (confirm && s_game_menu_selection == 4 && !cancel)
+	const unsigned row = s_game_menu_selection;
+	if (confirm && row == RowGameSettings && !cancel)
 	{
 		// (AI-assisted) Game settings page; the pause panel is hidden while it is open.
 		if (PS4Settings::OpenGame())
@@ -534,18 +607,45 @@ void VMHostPoll()
 		s_game_menu_direction = 0;
 		return;
 	}
-	if (cancel || (confirm && s_game_menu_selection != 1 && s_game_menu_selection != 2 && s_game_menu_selection != 3))
+	if (confirm && !cancel && (row == RowSaveState || row == RowLoadState))
+	{
+		// (AI-assisted) Only from the paused loop in RunVM (outside VMManager::Execute), where
+		// PCSX2 itself saves and loads states. The first presses can arrive from inside the JIT.
+		if (!s_in_paused_loop)
+			return;
+		s_game_menu_direction = 0;
+		if (row == RowSaveState)
+		{
+			SaveStateToCurrentSlot();
+			PublishGameMenu();
+			return;
+		}
+		if (LoadStateFromCurrentSlot())
+		{
+			s_game_menu_open = false;
+			s_blocked_pad_buttons |= raw;
+			PS4GameMenu::SetInGameMenu(false, 0);
+			ProbeLog("Emulator menu: resume after loading a state\n");
+			VMManager::SetPaused(false);
+		}
+		else
+			PublishGameMenu();
+		return;
+	}
+	const bool adjustable_row = row == RowResolution || row == RowAspect || row == RowOverlay ||
+	                            row == RowSaveState || row == RowLoadState;
+	if (cancel || (confirm && !adjustable_row))
 	{
 		s_game_menu_open = false;
 		s_blocked_pad_buttons |= raw;
 		PS4GameMenu::SetInGameMenu(false, 0);
-		if (!cancel && s_game_menu_selection == 5)
+		if (!cancel && row == RowMainMenu)
 		{
 			s_return_to_main_menu.store(true, std::memory_order_release);
 			ProbeLog("VM stop request: return to main menu\n");
 			VMManager::SetState(VMState::Stopping);
 		}
-		else if (!cancel && s_game_menu_selection == 6)
+		else if (!cancel && row == RowExit)
 		{
 			ProbeLog("VM stop request: exit application\n");
 			VMManager::SetState(VMState::Stopping);
@@ -558,7 +658,7 @@ void VMHostPoll()
 	}
 	else
 	{
-		if (confirm && s_game_menu_selection == 3)
+		if (confirm && row == RowOverlay)
 		{
 			s_game_show_performance_overlay = !s_game_show_performance_overlay;
 			ApplyPerformanceOverlay();
@@ -579,13 +679,13 @@ void VMHostPoll()
 		{
 			s_game_menu_next_repeat = elapsed + (navigation == s_game_menu_direction ? 0.12 : 0.35);
 			if (navigation == ORBIS_PAD_BUTTON_UP)
-				s_game_menu_selection = s_game_menu_selection == 0 ? 6 : s_game_menu_selection - 1;
+				s_game_menu_selection = s_game_menu_selection == 0 ? RowCount - 1 : s_game_menu_selection - 1;
 			else if (navigation == ORBIS_PAD_BUTTON_DOWN)
-				s_game_menu_selection = (s_game_menu_selection + 1) % 7;
-			else if (s_game_menu_selection == 1 || s_game_menu_selection == 2 || s_game_menu_selection == 3)
+				s_game_menu_selection = (s_game_menu_selection + 1) % RowCount;
+			else if (adjustable_row)
 			{
 				const int delta = navigation == ORBIS_PAD_BUTTON_LEFT ? -1 : 1;
-				if (s_game_menu_selection == 1)
+				if (row == RowResolution)
 				{
 					const unsigned requested = static_cast<unsigned>(std::clamp(static_cast<int>(s_game_upscale) + delta,
 						1, static_cast<int>(s_max_game_upscale)));
@@ -599,16 +699,23 @@ void VMHostPoll()
 							requested, s_game_upscale, s_max_game_upscale);
 					}
 				}
-				else if (s_game_menu_selection == 2)
+				else if (row == RowAspect)
 				{
 					s_game_aspect = static_cast<unsigned>((static_cast<int>(s_game_aspect) + delta + 5) % 5);
 					ApplyGameAspect(s_game_aspect);
 					ProbeLog("Aspect ratio: index=%u (session only)\n", s_game_aspect);
 				}
-				else if (delta != 0)
+				else if (row == RowOverlay)
 				{
 					s_game_show_performance_overlay = !s_game_show_performance_overlay;
 					ApplyPerformanceOverlay();
+				}
+				else
+				{
+					// Save/Load rows share one slot, 1..SaveStateSlots, wrapping around.
+					s_state_slot = static_cast<unsigned>((static_cast<int>(s_state_slot) - 1 + delta +
+						static_cast<int>(SaveStateSlots)) % static_cast<int>(SaveStateSlots)) + 1;
+					s_state_status.clear();
 				}
 			}
 			PublishGameMenu();
@@ -1087,7 +1194,9 @@ static void* RunVM(void*)
 			if (VMManager::GetState() == VMState::Paused)
 			{
 				// Keep reading menu controls while the EE is paused.
+				s_in_paused_loop = true;
 				VMHostPoll();
+				s_in_paused_loop = false;
 				Threading::Sleep(16);
 			}
 			else

@@ -7,6 +7,23 @@
 
 namespace PS4GameMenu
 {
+	// Rows of the L3+R3 pause panel, top to bottom.
+	enum InGameRow : unsigned
+	{
+		RowResume = 0,
+		RowResolution,
+		RowAspect,
+		RowOverlay,
+		RowSaveState,
+		RowLoadState,
+		RowGameSettings,
+		RowMainMenu,
+		RowExit,
+		RowCount
+	};
+
+	inline constexpr unsigned SaveStateSlots = 5; // slots 1..5
+
 	struct InGameMenuState
 	{
 		bool visible;
@@ -15,6 +32,7 @@ namespace PS4GameMenu
 		unsigned max_upscale;
 		unsigned aspect;
 		bool show_overlay;
+		unsigned slot = 1; // save state slot shown on the Save/Load rows, 1..SaveStateSlots
 	};
 
 	constexpr std::uint32_t PackInGameMenuState(InGameMenuState value)
@@ -22,11 +40,12 @@ namespace PS4GameMenu
 		if (!value.visible)
 			return 0;
 		const unsigned limit = std::clamp(value.max_upscale, 1u, 4u);
-		return (std::min(value.selected, 6u) + 1u) |
+		return (std::min(value.selected, RowCount - 1u) + 1u) |
 			(std::clamp(value.upscale, 1u, limit) << 8) |
 			(limit << 12) |
 			(std::min(value.aspect, 4u) << 16) |
-			(value.show_overlay ? (1u << 20) : 0u);
+			(value.show_overlay ? (1u << 20) : 0u) |
+			(std::clamp(value.slot, 1u, SaveStateSlots) << 21);
 	}
 
 	constexpr InGameMenuState UnpackInGameMenuState(std::uint32_t value)
@@ -35,8 +54,9 @@ namespace PS4GameMenu
 		// resolution with its limit (1 became 65), and aspect with overlay (0 became 16).
 		const unsigned selection = value & 0xffu;
 		const unsigned limit = std::clamp((value >> 12) & 0x0fu, 1u, 4u);
-		return {selection != 0, selection ? std::min(selection - 1u, 6u) : 0u,
+		return {selection != 0, selection ? std::min(selection - 1u, RowCount - 1u) : 0u,
 			std::clamp((value >> 8) & 0x0fu, 1u, limit), limit,
-			std::min((value >> 16) & 0x0fu, 4u), (value & (1u << 20)) != 0};
+			std::min((value >> 16) & 0x0fu, 4u), (value & (1u << 20)) != 0,
+			std::clamp((value >> 21) & 0x07u, 1u, SaveStateSlots)};
 	}
 } // namespace PS4GameMenu

@@ -35,6 +35,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <memory>
+#include <mutex>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <utility>
@@ -185,6 +186,10 @@ namespace PS4GameMenu
 		// One atomic snapshot shared by CPU and GS; field widths are defined
 		// in InGameMenuState.h so publication and rendering stay consistent.
 		std::atomic<unsigned> s_in_game_state{0};
+		// (AI-assisted) Save/Load state rows: the slot's age and the last result (CPU thread writes).
+		std::mutex s_in_game_text_mutex;
+		std::string s_in_game_slot_info;
+		std::string s_in_game_status;
 		std::string s_status;
 		std::vector<CoverTexture> s_cover_textures;
 		std::vector<UiImage> s_ui_images;
@@ -1274,6 +1279,13 @@ namespace PS4GameMenu
 			const unsigned upscale = menu_state.upscale;
 			const unsigned aspect = menu_state.aspect;
 			const bool show_performance_overlay = menu_state.show_overlay;
+			const unsigned state_slot = menu_state.slot;
+			std::string slot_info, state_status;
+			{
+				std::lock_guard<std::mutex> lock(s_in_game_text_mutex);
+				slot_info = s_in_game_slot_info;
+				state_status = s_in_game_status;
+			}
 			ImDrawList* draw = ImGui::GetBackgroundDrawList();
 			ImFont* font = ImGui::GetFont();
 			const ImVec2 size = ImGui::GetIO().DisplaySize;
@@ -1305,16 +1317,26 @@ namespace PS4GameMenu
 			char performance_label[96];
 			std::snprintf(performance_label, sizeof(performance_label), "Performance overlay:  < %s >",
 				show_performance_overlay ? "On" : "Off");
-			const char* labels[] = {"Resume game", resolution, aspect_label, performance_label, "Game settings",
-				"Return to main menu", "Exit application"};
+			char save_label[64], load_label[64], save_description[160], load_description[160];
+			std::snprintf(save_label, sizeof(save_label), "Save state:  < Slot %u >", state_slot);
+			std::snprintf(load_label, sizeof(load_label), "Load state:  < Slot %u >", state_slot);
+			std::snprintf(save_description, sizeof(save_description), "Save the game exactly as it is now.  %s",
+				slot_info.c_str());
+			std::snprintf(load_description, sizeof(load_description), "Continue from a saved state.  %s",
+				slot_info.c_str());
+			const char* labels[] = {"Resume game", resolution, aspect_label, performance_label, save_label, load_label,
+				"Game settings", "Return to main menu", "Exit application"};
 			const char* descriptions[] = {
 				"Continue emulation from the current frame",
 				"Increase internal rendering quality for this session",
 				"Choose the display shape used by the GS renderer",
 				"Show or hide FPS, speed and timing indicators",
+				save_description,
+				load_description,
 				"Settings saved for this game only (EE cycle rate, resolution, patches...)",
 				"Close the VM and reopen the PS4SX2 game library",
 				"Close the VM and exit PS4SX2"};
+			static_assert(std::size(labels) == RowCount && std::size(descriptions) == RowCount);
 			const auto draw_option_icon = [&](unsigned row, float cx, float cy, bool selected) {
 				const ImU32 icon_bg = selected ? IM_COL32(34, 127, 214, 255) : IM_COL32(16, 55, 86, 255);
 				const ImU32 icon_line = selected ? IM_COL32(231, 247, 255, 255) : IM_COL32(155, 204, 235, 255);
@@ -1340,7 +1362,18 @@ namespace PS4GameMenu
 					draw->AddLine(point(cx - 9, cy), point(cx + 9, cy), icon_line, 2 * scale);
 					draw->AddCircle(point(cx, cy), 4 * scale, icon_line, 16, 2 * scale);
 				}
-				else if (row == 4)
+				else if (row == RowSaveState || row == RowLoadState)
+				{
+					// (AI-assisted) Floppy disk, with an arrow in (save) or out (load).
+					draw->AddRect(point(cx - 13, cy - 13), point(cx + 13, cy + 13), icon_line, 3 * scale, 2 * scale, 0);
+					draw->AddRectFilled(point(cx - 7, cy - 13), point(cx + 7, cy - 6), icon_line);
+					const float tip = row == RowSaveState ? 7.0f : -1.0f;
+					const float tail = row == RowSaveState ? -1.0f : 7.0f;
+					draw->AddLine(point(cx, cy + tail), point(cx, cy + tip), icon_line, 2 * scale);
+					draw->AddLine(point(cx - 4, cy + tip - (tip > tail ? 4 : -4)), point(cx, cy + tip), icon_line, 2 * scale);
+					draw->AddLine(point(cx + 4, cy + tip - (tip > tail ? 4 : -4)), point(cx, cy + tip), icon_line, 2 * scale);
+				}
+				else if (row == RowGameSettings)
 				{
 					// (AI-assisted) Gear: ring plus eight teeth.
 					draw->AddCircle(point(cx, cy), 9 * scale, icon_line, 20, 3 * scale);
@@ -1351,7 +1384,7 @@ namespace PS4GameMenu
 							point(cx + std::cos(angle) * 16, cy + std::sin(angle) * 16), icon_line, 4 * scale);
 					}
 				}
-				else if (row == 5)
+				else if (row == RowMainMenu)
 				{
 					draw->AddLine(point(cx - 12, cy), point(cx + 10, cy), icon_line, 3 * scale);
 					draw->AddLine(point(cx - 12, cy), point(cx - 2, cy - 9), icon_line, 3 * scale);
@@ -1363,32 +1396,44 @@ namespace PS4GameMenu
 					draw->AddLine(point(cx + 10, cy - 12), point(cx - 10, cy + 12), icon_line, 3 * scale);
 				}
 			};
-			// (AI-assisted) Seven rows since "Game settings" was added.
-			for (unsigned row = 0; row < 7; row++)
+			// (AI-assisted) Nine rows since Save state / Load state were added: rows are a little lower.
+			for (unsigned row = 0; row < RowCount; row++)
 			{
-				const float y = 206.0f + row * 78.0f;
+				const float y = 196.0f + row * 68.0f;
 				const bool selected = selected_row == row;
-				draw->AddRectFilled(point(112, y), point(1808, y + 74),
+				draw->AddRectFilled(point(112, y), point(1808, y + 63),
 					selected ? IM_COL32(20, 77, 125, 255) : IM_COL32(11, 33, 52, 255), 10.0f * scale);
 				if (selected)
-					draw->AddRect(point(112, y), point(1808, y + 74), accent, 10.0f * scale, 2.0f * scale, 0);
-				draw_option_icon(row, 168, y + 37, selected);
-				draw->AddText(font, 26.0f * scale, point(226, y + 13), white, labels[row]);
-				draw->AddText(font, 16.0f * scale, point(226, y + 47), muted, descriptions[row]);
-				if (row >= 1 && row <= 4)
-					draw->AddText(font, 20.0f * scale, point(1580, y + 25), selected ? white : muted,
-						row == 1 ? "ADJUST" : (row == 2 ? "SELECT" : (row == 3 ? "TOGGLE" : "OPEN")));
+					draw->AddRect(point(112, y), point(1808, y + 63), accent, 10.0f * scale, 2.0f * scale, 0);
+				draw_option_icon(row, 168, y + 31, selected);
+				draw->AddText(font, 24.0f * scale, point(226, y + 8), white, labels[row]);
+				draw->AddText(font, 15.0f * scale, point(226, y + 39), muted, descriptions[row]);
+				const char* action = nullptr;
+				switch (row)
+				{
+					case RowResolution: action = "ADJUST"; break;
+					case RowAspect: action = "SELECT"; break;
+					case RowOverlay: action = "TOGGLE"; break;
+					case RowSaveState: action = "SAVE"; break;
+					case RowLoadState: action = "LOAD"; break;
+					case RowGameSettings: action = "OPEN"; break;
+					default: break;
+				}
+				if (action)
+					draw->AddText(font, 20.0f * scale, point(1580, y + 20), selected ? white : muted, action);
 			}
+			if (!state_status.empty())
+				draw->AddText(font, 20.0f * scale, point(138, 818), IM_COL32(120, 214, 140, 255), state_status.c_str());
 			char hint[128];
 			std::snprintf(hint, sizeof(hint),
-				"Left/Right: change value   |   Resolution range: 1x-%ux (this session; Game settings saves it)", max_upscale);
-		draw->AddText(font, 17.0f * scale, point(138, 768), muted, hint);
-		draw->AddText(font, 17.0f * scale, point(138, 798), muted, "3x and above is experimental and intended for PS4 Pro only.");
-		draw->AddText(font, 17.0f * scale, point(138, 828), muted, "Up/Down: select   Left/Right: change   X: confirm   Circle: resume");
-			image("controle_x", 1480, 904, 30, 30);
-			draw->AddText(font, 20.0f * scale, point(1524, 909), white, "Confirm");
-			image("controle_bola", 1690, 904, 30, 30);
-			draw->AddText(font, 20.0f * scale, point(1734, 909), muted, "Resume");
+				"Left/Right: change value or slot   |   Resolution range: 1x-%ux (this session; Game settings saves it)", max_upscale);
+		draw->AddText(font, 17.0f * scale, point(138, 852), muted, hint);
+		draw->AddText(font, 17.0f * scale, point(138, 878), muted, "3x and above is experimental and intended for PS4 Pro only.");
+		draw->AddText(font, 17.0f * scale, point(138, 904), muted, "Up/Down: select   Left/Right: change   X: confirm   Circle: resume");
+			image("controle_x", 1480, 960, 30, 30);
+			draw->AddText(font, 20.0f * scale, point(1524, 965), white, "Confirm");
+			image("controle_bola", 1690, 960, 30, 30);
+			draw->AddText(font, 20.0f * scale, point(1734, 965), muted, "Resume");
 			return true;
 		}
 		if (!s_visible || s_items.empty())
@@ -1617,11 +1662,18 @@ namespace PS4GameMenu
 		return true;
 	}
 
+	void SetInGameStateText(std::string slot_info, std::string status)
+	{
+		std::lock_guard<std::mutex> lock(s_in_game_text_mutex);
+		s_in_game_slot_info = std::move(slot_info);
+		s_in_game_status = std::move(status);
+	}
+
 	void SetInGameMenu(bool visible, unsigned selected, unsigned upscale, unsigned max_upscale, unsigned aspect,
-		bool show_performance_overlay)
+		bool show_performance_overlay, unsigned state_slot)
 	{
 		const unsigned state = PackInGameMenuState({visible, selected, upscale, max_upscale, aspect,
-			show_performance_overlay});
+			show_performance_overlay, state_slot});
 		s_in_game_state.store(state, std::memory_order_release);
 		// Paused emulation produces no VSync. Queue the redraw on the GS thread
 		// so every value change is visible immediately in the panel.
