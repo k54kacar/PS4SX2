@@ -31,6 +31,27 @@ jobs:
           set -euo pipefail
           ls -la exe
           readelf -lSW exe/vm_boot | grep -E "llvm_prf|\.bss|\.data |\.data\.|LOAD|\.got|\.tls|\.dynamic|\.init_array" || true
+          echo "== OELF program headers"
+          readelf -lW exe/vm_boot.oelf | sed -n '1,40p' || true
+          echo "== OELF sections"
+          readelf -SW exe/vm_boot.oelf | grep -E "llvm_prf|\.bss|\.data " || echo "(no matching section headers)"
+          cat > inspect.py <<'PY'
+          import struct
+          lo, size = 0x210bde8, 0x182c00  # __llvm_prf_data in the ELF
+          for path in ('exe/vm_boot', 'exe/vm_boot.oelf'):
+              d = open(path, 'rb').read()
+              phoff, = struct.unpack_from('<Q', d, 0x20)
+              phentsize, phnum = struct.unpack_from('<HH', d, 0x36)
+              for i in range(phnum):
+                  t, fl, off, va, pa, fs, ms, al = struct.unpack_from('<IIQQQQQQ', d, phoff + i * phentsize)
+                  print(path, 'PH type=%#x flags=%#x off=%#x va=%#x filesz=%#x memsz=%#x' % (t, fl, off, va, fs, ms))
+                  if va <= lo < va + ms and t == 1:
+                      inside = lo + size <= va + fs
+                      foff = off + (lo - va)
+                      chunk = d[foff:foff + size] if inside else b''
+                      print('   -> prf_data inside file image:', inside, 'nonzero bytes:', sum(1 for b in chunk if b))
+          PY
+          python3 inspect.py
           objcopy -O binary --only-section=__llvm_prf_data exe/vm_boot data.bin
           ls -la data.bin
           sha256sum data.bin
