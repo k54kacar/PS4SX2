@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "Common.h"
+#include <unistd.h> // access(): /data/PS4SX2/vm-rec-probe
 #include "OrbisPaths.h" // vk-285-33 (the port's include-orbis)
 #include "OrbisEEDiag.h" // vk-285-126: the wider wait-loop rule's switch and counters
 #include "CDVD/CDVD.h"
