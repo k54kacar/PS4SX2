@@ -6,7 +6,7 @@ on:
       pgo:
         description: 'PlayTuned (PGO): auto = use ps4/playtuned/ps4sx2.profdata.xz if present, off = plain, record = counting build (own title ID)'
         type: choice
-        options: [auto, off, record]
+        options: ['auto', 'off', 'record']
         default: auto
   push:
     branches: [main]
