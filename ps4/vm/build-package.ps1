@@ -1,7 +1,9 @@
 # (AI-assisted) Package in a fresh staging directory and publish only the validated PKG.
 param(
   [string]$Toolchain = $env:OO_PS4_TOOLCHAIN,
-  [string]$Eboot = (Join-Path $PSScriptRoot 'build/eboot.bin')
+  [string]$Eboot = (Join-Path $PSScriptRoot 'build/eboot.bin'),
+  # (AI-assisted) 'pgo-record' = PlayTuned counting build: own title ID, installs next to the normal build.
+  [string]$Variant = 'normal'
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Toolchain -or -not (Test-Path -LiteralPath $Toolchain)) {
@@ -18,6 +20,16 @@ $packageDir = Join-Path $packageRoot ('staging-' + [Guid]::NewGuid().ToString('N
 # replacing it. Both use /data/PS4SX2 for their data.
 $titleId = 'PSXK20001'
 $contentId = 'IV0000-PSXK20001_00-PS4SX2KEMAL00001'
+$appTitle = 'PS4SX2 Kemal'
+switch ($Variant) {
+  'normal' { }
+  'pgo-record' {
+    $titleId = 'PSXK20002'
+    $contentId = 'IV0000-PSXK20002_00-PS4SX2KEMAL00002'
+    $appTitle = 'PS4SX2 Kemal PGO record'
+  }
+  default { throw "Unknown package variant: $Variant" }
+}
 $resources = @('sce_sys/about/right.sprx', 'sce_module/libc.prx', 'sce_module/libSceFios2.prx')
 $iconSource = Join-Path $PSScriptRoot 'assets/sce_sys/icon0.png'
 $pic1Source = Join-Path $PSScriptRoot 'assets/sce_sys/pic1.png'
@@ -104,7 +116,7 @@ try {
     @('ATTRIBUTE', 'Integer', '4', '65536'), @('CATEGORY', 'Utf8', '4', 'gd'),
 
     @('CONTENT_ID', 'Utf8', '48', $contentId), @('DOWNLOAD_DATA_SIZE', 'Integer', '4', '0'),
-    @('SYSTEM_VER', 'Integer', '4', '0'), @('TITLE', 'Utf8', '128', 'PS4SX2 Kemal'),
+    @('SYSTEM_VER', 'Integer', '4', '0'), @('TITLE', 'Utf8', '128', $appTitle),
     @('TITLE_ID', 'Utf8', '12', $titleId), @('VERSION', 'Utf8', '8', '01.00')
   )
   foreach ($entry in $entries) {

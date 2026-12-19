@@ -7,6 +7,14 @@ set(PS4_PAID "0x3800000000000011" CACHE STRING "Program authority ID of eboot.bi
 option(PCSX2_VM_JIT "Enable the experimental x86 EE/IOP/VU recompilers" ON)
 option(PCSX2_VM_FASTMEM "Enable experimental 4 GiB VTLB fastmem and Orbis fault handling" OFF)
 option(PCSX2_VM_MTVU "Enable experimental multithreaded VU1" ON)
+# (AI-assisted) PlayTuned (PGO, ps4/playtuned/README.md): OFF = plain build, record = counting build
+# (needs LLVM's compiler-rt sources in PCSX2_VM_PGO_RT_SRC), use = compiled with the counts in
+# PCSX2_VM_PGO_PROFILE (an indexed .profdata from llvm-profdata of the same LLVM major version).
+set(PCSX2_VM_PGO "OFF" CACHE STRING "PlayTuned PGO: OFF, record or use")
+set_property(CACHE PCSX2_VM_PGO PROPERTY STRINGS OFF record use)
+set(PCSX2_VM_PGO_RT_SRC "" CACHE PATH "LLVM source tree with compiler-rt/lib/profile (record builds)")
+set(PCSX2_VM_PGO_PROFILE "" CACHE FILEPATH "Indexed .profdata for use builds")
+set(PCSX2_VM_PGO_LABEL "" CACHE STRING "Profile name shown in the log of use builds")
 if(PCSX2_VM_FASTMEM AND NOT PCSX2_VM_JIT)
   message(FATAL_ERROR "PCSX2_VM_FASTMEM requires PCSX2_VM_JIT=ON")
 endif()
@@ -303,7 +311,7 @@ target_compile_definitions(ps4_audio_resampler PRIVATE OUTSIDE_SPEEX FLOATING_PO
 target_compile_options(ps4_audio_resampler PRIVATE -march=btver2 -ffunction-sections -fdata-sections -fvisibility=hidden)
 set_property(SOURCE "${PCSX2_ROOT}/ps4/core/AudioStreamPS4.cpp"
   APPEND PROPERTY COMPILE_DEFINITIONS OUTSIDE_SPEEX RANDOM_PREFIX=ps4sx2)
-add_executable(vm_boot main.cpp GameMenu.cpp SettingsPS4.cpp SmbPS4.cpp CoverImage.cpp CoverDownload.cpp HTTPDownloaderPS4.cpp ReleaseCheck.cpp HostVM.cpp UIVM.cpp CPUInfoVM.cpp NetworkVM.cpp CaptureVM.cpp DiscVM.cpp PhysicalDisc.cpp PlatformVM.cpp
+add_executable(vm_boot main.cpp GameMenu.cpp SettingsPS4.cpp SmbPS4.cpp PlayTunedPS4.cpp CoverImage.cpp CoverDownload.cpp HTTPDownloaderPS4.cpp ReleaseCheck.cpp HostVM.cpp UIVM.cpp CPUInfoVM.cpp NetworkVM.cpp CaptureVM.cpp DiscVM.cpp PhysicalDisc.cpp PlatformVM.cpp
   "${PCSX2_ROOT}/ps4/core/ThreadCPUMetricsPS4.cpp" "${PCSX2_ROOT}/ps4/core/IPUProfilePS4.cpp"
   "${PCSX2_ROOT}/ps4/core/GSProfilePS4.cpp"
   "${PCSX2_ROOT}/ps4/core/EEEventProfilePS4.cpp"
@@ -336,6 +344,32 @@ target_compile_definitions(vm_boot PRIVATE PCSX2_PS4=1 PCSX2_PS4_VM_BOOT=1 PS4=1
 target_compile_options(vm_boot PRIVATE -march=btver2 -msse4.1 -mno-avx2 -mno-bmi2 -ffunction-sections -fdata-sections -fvisibility=hidden
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include compare>" "SHELL:-include strings.h")
 target_link_options(vm_boot PRIVATE --gc-sections --error-limit=0)
+# (AI-assisted) PlayTuned (PGO): only the emulator's own code (vm_boot) is counted / optimised.
+if(PCSX2_VM_PGO STREQUAL "record")
+  include("${PCSX2_ROOT}/ps4/playtuned/profile-runtime.cmake")
+  target_compile_options(vm_boot PRIVATE -fprofile-instr-generate)
+  target_compile_definitions(vm_boot PRIVATE PS4SX2_PGO_RECORD=1)
+  # The linker is called directly (no clang driver), so the runtime is named here; -u keeps its
+  # start-up object, which registers the counters, even if nothing else asks for it.
+  target_link_options(vm_boot PRIVATE -u __llvm_profile_runtime)
+  target_link_libraries(vm_boot PRIVATE ps4_profile_rt)
+  message(STATUS "PlayTuned: record build (profile runtime from ${PCSX2_VM_PGO_RT_SRC})")
+elseif(PCSX2_VM_PGO STREQUAL "use")
+  if(NOT EXISTS "${PCSX2_VM_PGO_PROFILE}")
+    message(FATAL_ERROR "PCSX2_VM_PGO=use needs PCSX2_VM_PGO_PROFILE (an indexed .profdata); got '${PCSX2_VM_PGO_PROFILE}'")
+  endif()
+  if(PCSX2_VM_PGO_LABEL STREQUAL "")
+    get_filename_component(PCSX2_VM_PGO_LABEL "${PCSX2_VM_PGO_PROFILE}" NAME)
+  endif()
+  target_compile_options(vm_boot PRIVATE "-fprofile-instr-use=${PCSX2_VM_PGO_PROFILE}"
+    -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-profile-instr-missing)
+  target_compile_definitions(vm_boot PRIVATE "PS4SX2_PGO_USE=\"${PCSX2_VM_PGO_LABEL}\"")
+  # New counts must compile everything again; the flag's file is invisible to the build system.
+  set_property(TARGET vm_boot APPEND PROPERTY OBJECT_DEPENDS "${PCSX2_VM_PGO_PROFILE}")
+  message(STATUS "PlayTuned: use build with ${PCSX2_VM_PGO_PROFILE} (${PCSX2_VM_PGO_LABEL})")
+elseif(NOT PCSX2_VM_PGO STREQUAL "OFF" AND NOT PCSX2_VM_PGO STREQUAL "")
+  message(FATAL_ERROR "PCSX2_VM_PGO is OFF, record or use, not '${PCSX2_VM_PGO}'")
+endif()
 ps4_link_mesa(vm_boot)
 target_link_libraries(vm_boot PRIVATE glslang glslang-default-resource-limits ryml ps4_audio_resampler ps4_chd ps4_smb2
   png jpeg webp z ${PCSX2_ROOT}/ps4/deps/prefix/lib/libzstd.a ${PCSX2_ROOT}/ps4/deps/prefix/lib/liblz4.a

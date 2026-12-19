@@ -2,6 +2,12 @@ name: Build PS4SX2
 
 on:
   workflow_dispatch:
+    inputs:
+      pgo:
+        description: 'PlayTuned (PGO): auto = use ps4/playtuned/ps4sx2.profdata.xz if present, off = plain, record = counting build (own title ID)'
+        type: choice
+        options: [auto, off, record]
+        default: auto
   push:
     branches: [main]
     paths-ignore:
@@ -48,6 +54,46 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-21 llvm-21 lld-21
 
+      - name: PlayTuned (PGO) mode
+        env:
+          PGO_INPUT: ${{ inputs.pgo }}
+        run: |
+          set -euo pipefail
+          # (AI-assisted) ps4/playtuned/README.md. Push builds use the committed counts when present.
+          mode="${PGO_INPUT:-auto}"
+          profile=ps4/playtuned/ps4sx2.profdata.xz
+          mkdir -p ci-output
+          variant=normal
+          case "$mode" in
+            record)
+              # LLVM's profile runtime must match the compiler's release exactly (raw format).
+              ver=$(clang-21 --version | sed -n 's/.*clang version \([0-9][0-9.]*\).*/\1/p' | head -1)
+              git clone --quiet --depth 1 --filter=blob:none --sparse -b "llvmorg-$ver" \
+                https://github.com/llvm/llvm-project "$RUNNER_TEMP/llvm-profile"
+              git -C "$RUNNER_TEMP/llvm-profile" sparse-checkout set compiler-rt/lib/profile compiler-rt/include/profile
+              echo "PCSX2_VM_PGO=record" >> "$GITHUB_ENV"
+              echo "PCSX2_VM_PGO_RT_SRC=$RUNNER_TEMP/llvm-profile" >> "$GITHUB_ENV"
+              variant=pgo-record
+              echo "PlayTuned: record build, profile runtime from llvmorg-$ver"
+              ;;
+            auto)
+              if [ -f "$profile" ]; then
+                xz -dc "$profile" > "$RUNNER_TEMP/ps4sx2.profdata"
+                llvm-profdata-21 show "$RUNNER_TEMP/ps4sx2.profdata" | grep -E "^(Total functions|Maximum function count)"
+                label="$(sha256sum "$profile" | cut -c1-12)"
+                echo "PCSX2_VM_PGO=use" >> "$GITHUB_ENV"
+                echo "PCSX2_VM_PGO_PROFILE=$RUNNER_TEMP/ps4sx2.profdata" >> "$GITHUB_ENV"
+                echo "PCSX2_VM_PGO_LABEL=$label" >> "$GITHUB_ENV"
+                echo "PlayTuned: use build with $profile ($label)"
+              else
+                echo "PlayTuned: no $profile yet, plain build"
+              fi
+              ;;
+            off) echo "PlayTuned: off" ;;
+            *) echo "unknown pgo mode '$mode'"; exit 1 ;;
+          esac
+          echo "$variant" > ci-output/pkg-variant.txt
+
       - name: Compile and generate EBOOT
         run: |
           set -euo pipefail
@@ -69,9 +115,10 @@ jobs:
           git clone --quiet --depth 1 https://github.com/PCSX2/pcsx2_patches "$RUNNER_TEMP/pcsx2_patches"
           (cd "$RUNNER_TEMP/pcsx2_patches/patches" && tar --format=ustar --owner=0 --group=0 --numeric-owner \
             --mtime=@0 --sort=name -cf "$GITHUB_WORKSPACE/ci-output/patches.tar" *.pnach)
+          printf 'Commit: %s\nSDK SHA256: %s\n' "$GITHUB_SHA" "$PS4_SDK_SHA256" > ci-output/build-info.txt
           printf 'pcsx2_patches: %s (%s files)\n' "$(git -C "$RUNNER_TEMP/pcsx2_patches" rev-parse HEAD)" \
             "$(ls "$RUNNER_TEMP/pcsx2_patches/patches" | wc -l)" >> ci-output/build-info.txt
-          printf 'Commit: %s\nSDK SHA256: %s\n' "$GITHUB_SHA" "$PS4_SDK_SHA256" > ci-output/build-info.txt
+          printf 'PlayTuned: %s %s\n' "${PCSX2_VM_PGO:-OFF}" "${PCSX2_VM_PGO_LABEL:-}" >> ci-output/build-info.txt
           clang-21 --version >> ci-output/build-info.txt
 
       - name: Upload executable and symbols
@@ -84,6 +131,7 @@ jobs:
             ci-output/vm_boot.oelf
             ci-output/patches.tar
             ci-output/build-info.txt
+            ci-output/pkg-variant.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -130,14 +178,16 @@ jobs:
       - name: Build and validate PKG
         run: |
           New-Item -ItemType Directory -Force ci-output | Out-Null
-          & ./ps4/vm/build-package.ps1 -Toolchain "$env:RUNNER_TEMP/ps4-sdk/windows/openorbis" *> ci-output/package.log
+          $variant = 'normal'
+          if (Test-Path ps4/vm/build/pkg-variant.txt) { $variant = (Get-Content ps4/vm/build/pkg-variant.txt -Raw).Trim() }
+          & ./ps4/vm/build-package.ps1 -Toolchain "$env:RUNNER_TEMP/ps4-sdk/windows/openorbis" -Variant $variant *> ci-output/package.log
           $packages = @(Get-ChildItem ps4/vm/build/package -Filter '*.pkg' -File)
           if ($packages.Count -ne 1) { throw 'Expected exactly one validated package.' }
           Copy-Item -LiteralPath $packages[0].FullName -Destination ci-output
           Copy-Item ps4/vm/build/build-info.txt ci-output
           $hash = Get-FileHash -LiteralPath $packages[0].FullName -Algorithm SHA256
           "$($hash.Hash.ToLowerInvariant())  $($packages[0].Name)" | Set-Content ci-output/SHA256SUMS.txt
-          "Built PS4SX2 from commit $env:GITHUB_SHA. Download the PS4SX2-PKG artifact below." >> $env:GITHUB_STEP_SUMMARY
+          "Built PS4SX2 ($variant) from commit $env:GITHUB_SHA. Download the PS4SX2-PKG artifact below." >> $env:GITHUB_STEP_SUMMARY
 
       - name: Upload installable package
         uses: actions/upload-artifact@v7

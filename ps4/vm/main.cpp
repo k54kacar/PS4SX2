@@ -32,6 +32,7 @@
 #include "ps4/core/AudioStreamPS4.h"
 #include "ps4/core/ProbeLoggerPS4.h"
 #include "ps4/core/TelemetryPS4.h"
+#include "PlayTunedPS4.h"
 #include "ps4/core/IPUProfilePS4.h"
 #include "ps4/core/EEEventProfilePS4.h"
 #include "ps4/core/EEHotspotsPS4.h"
@@ -1143,6 +1144,8 @@ int main()
 	// Record entry before module loading, so a stalled re-launch still has a startup marker.
 	ProbeLog("PS4SX2 Emu 1.00 CHD (AI-assisted) BUILD: PS4SX2-EMU-1.00-CHD-SMC-TELEMETRY\n");
 	ProbeLog("Telemetry: start=%d\n", telemetry_started ? 1 : 0);
+	// (AI-assisted) PGO: a record build starts counting to /data/PS4SX2/playtuned here.
+	PS4PlayTuned::Start();
 	PS4Telemetry::Stage("boot");
 	ProbeLog("Telemetry: PC debug server target from /data/PS4SX2/telemetry.conf (create with 'host=PC_IP port=19423')\n");
 	ProbeLog("Log directory: /data/PS4SX2/logs migrated=%d\n", migrated_logs);
@@ -1240,6 +1243,7 @@ int main()
 	const bool relaunch_main_menu = rc == 0 && s_return_to_main_menu.load(std::memory_order_acquire);
 	Log::SetHostOutputLevel(LOGLEVEL_NONE, nullptr);
 	PS4Telemetry::Stage(relaunch_main_menu ? "exit-relaunch" : "exit");
+	PS4PlayTuned::Stop();
 	PS4Telemetry::Stop();
 	PS4ProbeLogger::Stop();
 	if (s_log >= 0)
