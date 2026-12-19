@@ -971,6 +971,8 @@ static void* RunVM(void*)
 	// PS5SX2 build 187 (emu-core-8): constant-address loads/stores without push/pop; on by default,
 	// /data/PS4SX2/vm-rec-vtlb-pushpop or the Settings page brings the old sequences back.
 	settings->SetBoolValue("PS4SX2", "RecConstFast", access("/data/PS4SX2/vm-rec-vtlb-pushpop", F_OK) != 0);
+	// Library cover style (Settings > LIBRARY): 0 = flat, 1 = 3D.
+	settings->SetIntValue("PS4SX2", "CoverStyle", 0);
 	// (AI-assisted) Values chosen on the Settings page (/data/PS4SX2/settings.ini) replace the
 	// defaults and marker files above. Per-game files still override both.
 	PS4Settings::ApplyGlobal(*settings);

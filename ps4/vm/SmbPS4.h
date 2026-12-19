@@ -48,6 +48,10 @@ namespace PS4Smb
 	// Blocking (connects and lists the share); call it from a worker thread.
 	ScanResult Scan();
 
+	// (AI-assisted) A library entry for an smb:// path without contacting the server (file name, OPL
+	// serial and title from the name). For recently played network games before the share is read.
+	Game GameFromPath(const std::string& path);
+
 	// For InputIsoFile: a reader for smb:// paths.
 	std::unique_ptr<ThreadedFileReader> CreateFileReader();
 } // namespace PS4Smb

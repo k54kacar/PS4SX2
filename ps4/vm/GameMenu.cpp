@@ -2,6 +2,7 @@
 // (AI-assisted) Uses the same Vulkan/ImGui presentation as the in-game HUD.
 #include "GameMenu.h"
 #include "Achievements.h"
+#include "Host.h"
 #include "InGameMenuState.h"
 #include "PhysicalDisc.h"
 #include "CoverDownload.h"
@@ -49,7 +50,7 @@ namespace PS4GameMenu
 	{
 		// (AI-assisted) PS4SX2's own folder plus Phoenix 02.00's folder, so games need not be moved.
 		constexpr const char* GameDirectories[] = {"/data/PS4SX2/roms", "/data/PS4SX2/games"};
-		constexpr const char* CoversDirectory = "/data/PS4SX2/covers";
+		constexpr const char* CoversDirectory = CoverCacheDirectory; // CoverDownload.h
 		constexpr const char* FavoritesFile = "/data/PS4SX2/favorites.txt";
 		constexpr const char* RecentFile = "/data/PS4SX2/recent.txt";
 		constexpr const char* UiAssetsDirectory = "/app0/resources/ui";
@@ -81,6 +82,7 @@ namespace PS4GameMenu
 			std::string serial;
 			GamePlatform platform = GamePlatform::Unknown;
 			bool network = false; // (AI-assisted) game on the SMB share (smb:// path)
+			bool cover_tried = false; // (AI-assisted) a download for this entry already ran this session
 		};
 		struct CoverTexture
 		{
@@ -161,6 +163,13 @@ namespace PS4GameMenu
 			}
 		};
 		NetworkScan s_network_scan;
+		// (AI-assisted) Settings > Cover style: 3D box covers (covers/3d/*.png) before the flat ones.
+		bool s_cover_style_3d = false;
+		bool ReadCoverStyle3D()
+		{
+			return Host::GetBaseIntSettingValue("PS4SX2", "CoverStyle", 0) == 1;
+		}
+		bool IsCover3D(const std::shared_ptr<CoverImage>& cover);
 		struct UiImage
 		{
 			std::string name;
@@ -223,6 +232,13 @@ namespace PS4GameMenu
 			if (dot == std::string::npos)
 				return {};
 			const std::string stem = name.substr(0, dot);
+			if (s_cover_style_3d)
+			{
+				const std::string candidate = std::string(Cover3DCacheDirectory) + "/" + stem + ".png";
+				struct stat info{};
+				if (stat(candidate.c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0)
+					return LoadImageFile(candidate, "3D cover");
+			}
 			const char* const extensions[] = {".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"};
 			for (const char* extension : extensions)
 			{
@@ -232,6 +248,18 @@ namespace PS4GameMenu
 					return LoadImageFile(candidate, "cover");
 			}
 			return {};
+		}
+
+		bool IsCover3D(const std::shared_ptr<CoverImage>& cover)
+		{
+			return cover && cover->path.rfind(std::string(Cover3DCacheDirectory) + "/", 0) == 0;
+		}
+
+		// xlenore has no 3D cover for this entry (a 404 remembered by the downloader).
+		bool Cover3DMissing(const std::string& cache_name)
+		{
+			struct stat info{};
+			return stat((std::string(Cover3DCacheDirectory) + "/" + cache_name + ".no3d").c_str(), &info) == 0;
 		}
 
 		// Read the disc serial from the image instead of guessing from its display
@@ -454,7 +482,7 @@ namespace PS4GameMenu
 				const char* message = view == LibraryView::Disc      ? "No disc detected" :
 				                      view == LibraryView::Recent    ? "No recent games" :
 				                      view == LibraryView::Favorites ? "No favorite games" :
-				                      view == LibraryView::Settings  ? "Press X to open the settings" :
+				                      view == LibraryView::Settings  ? "Press X or Right to open the settings" :
 				                                                       "No games found";
 				items.push_back({message, {}, {}, false});
 			}
@@ -729,6 +757,7 @@ namespace PS4GameMenu
 		// (AI-assisted) Query the public release endpoint asynchronously. The
 		// launcher remains usable while DNS/HTTPS is in progress.
 		PS4Release::Start();
+		s_cover_style_3d = ReadCoverStyle3D();
 		auto library = Scan();
 		// (AI-assisted) Games on the SMB share join the library when the background listing finishes.
 		std::vector<PS4Smb::Game> network_games;
@@ -753,10 +782,36 @@ namespace PS4GameMenu
 			}
 			std::stable_sort(library.begin(), library.end(), [](const Item& a, const Item& b) { return a.name < b.name; });
 		};
-		s_network_scan.Start();
+		// (AI-assisted) The SMB share is read the first time the Library page opens (Kemal's choice), not
+		// at start-up; the menu now starts on Recent. Recently played network games are shown from
+		// their paths until then, so they can be started without waiting for the share.
+		bool network_requested = false;
 		auto favorites = LoadPathList(FavoritesFile);
 		auto recent = LoadPathList(RecentFile);
-		LibraryView view = LibraryView::Library;
+		const auto seed_recent_network_games = [&]() {
+			for (const std::string& recent_path : recent)
+			{
+				if (!PS4Smb::IsSmbPath(recent_path) ||
+					std::any_of(library.begin(), library.end(), [&](const Item& item) { return item.path == recent_path; }))
+					continue;
+				const PS4Smb::Game game = PS4Smb::GameFromPath(recent_path);
+				Item item;
+				item.name = game.title;
+				item.path = game.path;
+				item.serial = game.serial;
+				item.platform = GamePlatform::PS2;
+				item.network = true;
+				item.cover = LoadCover(game.file);
+				if (!item.cover)
+					item.cover = LoadCover(game.title + ".iso");
+				if (!item.cover && !item.serial.empty())
+					item.cover = LoadCover(item.serial + ".iso");
+				library.push_back(std::move(item));
+			}
+			std::stable_sort(library.begin(), library.end(), [](const Item& a, const Item& b) { return a.name < b.name; });
+		};
+		seed_recent_network_games();
+		LibraryView view = LibraryView::Recent;
 		auto items = BuildView(library, view, favorites, recent);
 		Publish(items, view);
 		size_t selected = 0;
@@ -782,9 +837,12 @@ namespace PS4GameMenu
 			while (library_cover_index < library.size())
 			{
 				Item& item = library[library_cover_index++];
-				if (item.cover || item.serial.empty())
+				// Flat style: entries without a cover. 3D style: also entries with only a flat cover, once.
+				const bool wanted = !item.cover || (s_cover_style_3d && !IsCover3D(item.cover) && !Cover3DMissing(item.name));
+				if (!wanted || item.cover_tried || item.serial.empty())
 					continue;
-				if (library_cover.Start(item.serial, item.name, item.platform))
+				item.cover_tried = true;
+				if (library_cover.Start(item.serial, item.name, item.platform, s_cover_style_3d))
 				{
 					ProbeLog("Game menu: queued cover serial=%s title=%s\n", item.serial.c_str(), item.name.c_str());
 					return;
@@ -813,6 +871,41 @@ namespace PS4GameMenu
 				if (!disc_probe.active) probe_disc(false);
 				else status = "Checking physical DVD...";
 			}
+			else if (view == LibraryView::Library && !network_requested)
+			{
+				network_requested = true;
+				struct stat config{};
+				if (stat(PS4Smb::ConfigFile, &config) == 0 && s_network_scan.Start())
+					status = "Reading the network share...";
+			}
+			else if (view == LibraryView::Settings)
+			{
+				// (AI-assisted) The settings panel opens as soon as the page is chosen; Circle goes back
+				// to the sidebar and L1/R1 to the neighbouring page.
+				PS4Settings::OpenGlobal();
+			}
+		};
+		// (AI-assisted) L1/R1: previous/next page from anywhere in the menu, landing in its content.
+		const auto cycle_view = [&](bool forward) {
+			constexpr unsigned view_count = 5;
+			const unsigned current = static_cast<unsigned>(view);
+			set_view(static_cast<LibraryView>(forward ? (current + 1) % view_count : (current + view_count - 1) % view_count));
+			sidebar_focused = false;
+		};
+		// After the settings panel closes: a changed cover style reloads the library's covers.
+		const auto settings_closed = [&]() {
+			const bool three_d = ReadCoverStyle3D();
+			if (three_d != s_cover_style_3d)
+			{
+				s_cover_style_3d = three_d;
+				ProbeLog("Game menu: cover style %s\n", three_d ? "3D" : "flat");
+				library = Scan();
+				append_network_games();
+				if (network_games.empty())
+					seed_recent_network_games();
+				library_cover_index = 0;
+				pump_library_cover();
+			}
 		};
 		// Library refreshes now begin a serialized cover queue. The UI remains
 		// responsive while each native HTTPS request completes in its own thread.
@@ -834,6 +927,8 @@ namespace PS4GameMenu
 					                     "Network " + network.location + ": " + network.error;
 					const std::string old_path = items.empty() ? std::string() : items[selected].path;
 					append_network_games();
+					if (network_games.empty())
+						seed_recent_network_games(); // keep recent network games when the share is unreachable
 					library_cover_index = 0;
 					items = BuildView(library, view, favorites, recent);
 					const auto old_item = std::find_if(items.begin(), items.end(), [&](const Item& item) { return item.path == old_path; });
@@ -849,8 +944,11 @@ namespace PS4GameMenu
 			{
 				for (Item& item : library)
 				{
-					if (item.serial == library_cover.Serial() && !item.cover)
-						item.cover = LoadCover(item.name + ".iso");
+					if (item.serial == library_cover.Serial() && (!item.cover || (s_cover_style_3d && !IsCover3D(item.cover))))
+					{
+						if (auto cover = LoadCover(item.name + ".iso"))
+							item.cover = std::move(cover);
+					}
 				}
 				items = BuildView(library, view, favorites, recent);
 				Publish(items, view);
@@ -879,8 +977,8 @@ namespace PS4GameMenu
 					auto cover = LoadCover(disc.serial + ".iso");
 					if (!cover && game && title.find_first_of("/\\") == std::string::npos)
 						cover = LoadCover(title + ".iso");
-					if (!cover && !boot_disc_when_ready && !disc_cover.Active())
-						disc_cover.Start(disc.serial);
+					if ((!cover || (s_cover_style_3d && !IsCover3D(cover))) && !boot_disc_when_ready && !disc_cover.Active())
+						disc_cover.Start(disc.serial, {}, GamePlatform::PS2, s_cover_style_3d);
 					items = {{title, PS4Disc::DevicePath, std::move(cover), false}};
 					status = disc.serial + (disc.dual_type ? " | Dual-layer DVD | Press X to start." : " | DVD | Press X to start.");
 					if (boot_disc_when_ready)
@@ -929,9 +1027,21 @@ namespace PS4GameMenu
 					settings_navigation = ORBIS_PAD_BUTTON_LEFT;
 				else if ((buttons & ORBIS_PAD_BUTTON_RIGHT) || (connected && data.leftStick.x > 184))
 					settings_navigation = ORBIS_PAD_BUTTON_RIGHT;
+				if (pressed & (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_R1))
+				{
+					PS4Settings::Close();
+					settings_closed();
+					cycle_view((pressed & ORBIS_PAD_BUTTON_R1) != 0);
+					held_direction = 0;
+					Present(selected, status, connected, sidebar_focused, false, false);
+					Threading::Sleep(16);
+					continue;
+				}
 				if (pressed & ORBIS_PAD_BUTTON_CIRCLE)
 				{
 					PS4Settings::HandleInput(PS4Settings::Input::Cancel);
+					settings_closed();
+					sidebar_focused = true;
 					status = "Settings saved. They apply when a game starts.";
 				}
 				else if (pressed & ORBIS_PAD_BUTTON_CROSS)
@@ -998,6 +1108,9 @@ namespace PS4GameMenu
 				const std::string old_path = items[selected].path;
 				library = Scan();
 				append_network_games();
+				if (network_games.empty())
+					seed_recent_network_games();
+				network_requested = true;
 				s_network_scan.Start();
 				library_cover_index = 0;
 				items = BuildView(library, view, favorites, recent);
@@ -1009,10 +1122,10 @@ namespace PS4GameMenu
 			}
 			if (pressed & (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_R1))
 			{
-				constexpr unsigned view_count = 5;
-				unsigned next = static_cast<unsigned>(view);
-				next = pressed & ORBIS_PAD_BUTTON_L1 ? (next + view_count - 1) % view_count : (next + 1) % view_count;
-				set_view(static_cast<LibraryView>(next));
+				cycle_view((pressed & ORBIS_PAD_BUTTON_R1) != 0);
+				Present(selected, status, connected, sidebar_focused, false, false);
+				Threading::Sleep(16);
+				continue;
 			}
 			u32 navigation = 0;
 			if (buttons & ORBIS_PAD_BUTTON_LEFT)
@@ -1043,6 +1156,8 @@ namespace PS4GameMenu
 						set_view(static_cast<LibraryView>(next - 1));
 					else if (navigation == ORBIS_PAD_BUTTON_DOWN && next < 4)
 						set_view(static_cast<LibraryView>(next + 1));
+					else if (navigation == ORBIS_PAD_BUTTON_RIGHT && view == LibraryView::Settings)
+						PS4Settings::OpenGlobal();
 					else if (navigation == ORBIS_PAD_BUTTON_RIGHT)
 						sidebar_focused = false;
 				}
@@ -1638,6 +1753,10 @@ namespace PS4GameMenu
 		text(refresh_x + 38, 1023, 16, white, disc_view ? "Refresh disc" : "Refresh library");
 		image("controle_bola", exit_x, 1001, 30, 30);
 		text(exit_x + 38, 1023, 16, muted, "Exit");
+		// (AI-assisted) L1/R1 switch pages from anywhere (also from the settings panel).
+		image("controle_l1", 1250, 1001, 30, 30);
+		image("controle_r1", 1286, 1001, 30, 30);
+		text(1326, 1023, 16, white, "Switch page");
 		if (s_exit_dialog_visible)
 		{
 			draw->AddRectFilled(ImVec2(0, 0), size, IM_COL32(0, 0, 0, 165));

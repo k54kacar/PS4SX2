@@ -118,6 +118,10 @@ namespace PS4Settings
 					false},
 				{"SYSTEM", "Fast boot", "Skips the PS2 BIOS start-up animation. Applies when the next game starts.",
 					"EmuCore", "EnableFastBoot", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
+				{"LIBRARY", "Cover style",
+					"Covers in the game library: flat front covers, or 3D box covers where xlenore/ps2-covers has one "
+					"(flat otherwise). Missing covers are downloaded when the library is shown.",
+					"PS4SX2", "CoverStyle", Kind::Int, {{0, nullptr, "Flat"}, {1, nullptr, "3D"}}, true},
 				{"EXPERIMENTAL", "SMC page protection",
 					"Upstream PR #19, on by default: EE code on pages the game never writes to skips the per-block "
 					"checks (GoW II +8-15 pp). Applies when the next game starts. Turn off if a game crashes.",
@@ -345,7 +349,7 @@ namespace PS4Settings
 					                          (s_game_title + "   " + s_game_id);
 					s_snapshot.status = s_status;
 					s_snapshot.hint = s_scope == Scope::Global ?
-					                      "Up/Down: select   Left/Right: change   X: back to default   Circle: back" :
+					                      "Up/Down: select   Left/Right: change   X: back to default   Circle: back   L1/R1: other page" :
 					                      "Up/Down: select   Left/Right: change   X: use global value   Circle: back";
 					s_snapshot.rows = s_rows;
 					s_snapshot.selected = s_selected;

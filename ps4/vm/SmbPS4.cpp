@@ -492,6 +492,19 @@ namespace PS4Smb
 		return result;
 	}
 
+	Game GameFromPath(const std::string& path)
+	{
+		Game game;
+		game.path = path;
+		const size_t slash = path.find_last_of('/');
+		game.file = slash == std::string::npos ? path : path.substr(slash + 1);
+		const size_t dot = game.file.find_last_of('.');
+		const std::string stem = dot == std::string::npos ? game.file : game.file.substr(0, dot);
+		if (!ParseOplName(stem, game.serial, game.title))
+			game.title = stem;
+		return game;
+	}
+
 	std::unique_ptr<ThreadedFileReader> CreateFileReader()
 	{
 		return std::make_unique<SmbFileReader>();
