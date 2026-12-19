@@ -73,6 +73,7 @@ extern bool g_ps4_vtlb_register_cache;
 extern bool g_ps4_vtlb_bulk_register_cache;
 extern bool g_ps4_skip_smc_checks;
 extern bool g_ps4_page_smc;
+extern bool g_orbis_vtlb_pushpop; // pcsx2/x86/ix86-32/recVTLB.cpp
 #endif
 extern bool g_ps4_gs_tuning; // pcsx2/VMManager.cpp
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
@@ -846,6 +847,9 @@ static void* RunVM(void*)
 	// 24: The Game stable and faster); /data/PS4SX2/vm-no-page-smc or the Settings page turns it off.
 	settings->SetBoolValue("PS4SX2", "PageSMC", access("/data/PS4SX2/vm-no-page-smc", F_OK) != 0);
 	settings->SetBoolValue("PS4SX2", "GSTuning", access("/data/PS4SX2/vm-gs-tuning", F_OK) == 0);
+	// PS5SX2 build 187 (emu-core-8): constant-address loads/stores without push/pop; on by default,
+	// /data/PS4SX2/vm-rec-vtlb-pushpop or the Settings page brings the old sequences back.
+	settings->SetBoolValue("PS4SX2", "RecConstFast", access("/data/PS4SX2/vm-rec-vtlb-pushpop", F_OK) != 0);
 	// (AI-assisted) Values chosen on the Settings page (/data/PS4SX2/settings.ini) replace the
 	// defaults and marker files above. Per-game files still override both.
 	PS4Settings::ApplyGlobal(*settings);
@@ -934,6 +938,7 @@ static void* RunVM(void*)
 	// read here, before the VM starts; needs proper testing on the console.
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_page_smc = settings->GetBoolValue("PS4SX2", "PageSMC", g_ps4_page_smc);
+	g_orbis_vtlb_pushpop = !settings->GetBoolValue("PS4SX2", "RecConstFast", true);
 #endif
 	g_ps4_gs_tuning = settings->GetBoolValue("PS4SX2", "GSTuning", false);
 	if (g_ps4_gs_tuning)
@@ -943,13 +948,18 @@ static void* RunVM(void*)
 		settings->SetBoolValue("EmuCore/GS", "UserHacks", true);
 		settings->SetBoolValue("EmuCore/GS", "paltex", false);
 	}
-	ProbeLog("Experimental: SMC page protection=%s, GS tuning (PR #7)=%s\n",
+	ProbeLog("Experimental: SMC page protection=%s, GS tuning (PR #7)=%s, fast EE constant loads=%s\n",
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 		g_ps4_page_smc ? "on" : "off",
 #else
 		"n/a",
 #endif
-		g_ps4_gs_tuning ? "on" : "off");
+		g_ps4_gs_tuning ? "on" : "off",
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+		g_orbis_vtlb_pushpop ? "off" : "on");
+#else
+		"n/a");
+#endif
 	if (platform == GamePlatform::PS1)
 	{
 		// (AI-assisted) PS1DRV takes over the EE after the BIOS. Do not carry the
@@ -969,6 +979,7 @@ static void* RunVM(void*)
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 		g_ps4_skip_smc_checks = false;
 		g_ps4_page_smc = false;
+		g_orbis_vtlb_pushpop = true;
 		g_ps4_bytecopy_fusion = false;
 		g_ps4_vtlb_register_cache = false;
 		g_ps4_vtlb_bulk_register_cache = false;

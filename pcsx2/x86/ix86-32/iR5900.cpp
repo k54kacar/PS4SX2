@@ -76,6 +76,10 @@ bool g_ps4_skip_smc_checks = false;
 // Upstream page write-protection for code pages: blocks on unwritten pages run
 // without byte checks; a write fault drops the page back to manual checks.
 bool g_ps4_page_smc = false;
+// (AI-assisted) Bring-up probes (PS5SX2 build 187, emu-core-6): the line at every JIT entry, recExecute's
+// lines, the line every 100th compile, the on-screen feed and the LEA survey of every new block only with
+// /data/PS4SX2/vm-rec-probe (read at each recompiler reset). Also gates the IOP recompiler's feed.
+bool g_ps4_rec_probe = false;
 static int s_orbis_rec_nocount = 0;
 // vk-285-28: how much of the EE code cache is in use (GSRenderer.cpp, [rec] line).
 size_t OrbisRecEEUsed(size_t* size);
@@ -638,7 +642,8 @@ static const void* _DynGen_EnterRecompiledCode()
 	// The generated entry starts with SysV function-entry alignment (RSP % 16 == 8).
 	// Align before calling the diagnostic helper; printf before this adjustment can
 	// fault in the PS4 eboot runtime.
-	xFastCall((const void*)orbis_probe_rsp);
+	if (g_ps4_rec_probe)
+		xFastCall((const void*)orbis_probe_rsp);
 
 	if (u8* ptr = xGetTextPtr())
 		xLoadFarAddr(RTEXTPTR, ptr);
@@ -839,6 +844,19 @@ static void recResetRaw()
 {
 	g_orbis_rec_full_resets.fetch_add(1, std::memory_order_relaxed); // vk-285-27
 	Console.WriteLn(Color_StrongBlack, "EE/iR5900 Recompiler Reset");
+	g_ps4_rec_probe = access("/data/PS4SX2/vm-rec-probe", F_OK) == 0;
+	{
+		extern bool g_orbis_vtlb_pushpop; // recVTLB.cpp
+		static int s_said = -1;
+		const int now = (g_ps4_rec_probe ? 1 : 0) | (g_orbis_vtlb_pushpop ? 2 : 0);
+		if (now != s_said)
+		{
+			s_said = now;
+			Console.WriteLn("EE rec: constant-address loads/stores %s; bring-up probes %s",
+				g_orbis_vtlb_pushpop ? "with push/pop (old)" : "without push/pop (PS5SX2 187)",
+				g_ps4_rec_probe ? "on (vm-rec-probe)" : "off");
+		}
+	}
 
 	if (CHECK_EXTRAMEM != extraRam)
 	{
@@ -1055,40 +1073,43 @@ static void recExecute()
 	if (!fastjmp_set(&m_SetJmp_StateCheck))
 	{
 		eeCpuExecuting = true;
-		printf("[dbg] exec: pc=%08x EnterRec=%p recRecompile=%p JITCompile=%p\n",
-			cpuRegs.pc, (void*)EnterRecompiledCode, (void*)recRecompile, (void*)JITCompile);
+		if (g_ps4_rec_probe)
 		{
-			unsigned long long sp = 0;
-			asm volatile("mov %%rsp, %0" : "=r"(sp));
-			printf("[dbg] exec: rsp=%p\n", (void*)sp);
-		}
-		{
-			// Orbis: raw RSP at every EE entry (which thread/stack runs JIT?).
-			static unsigned exec_n = 0;
-			if (exec_n < 3)
+			printf("[dbg] exec: pc=%08x EnterRec=%p recRecompile=%p JITCompile=%p\n",
+				cpuRegs.pc, (void*)EnterRecompiledCode, (void*)recRecompile, (void*)JITCompile);
 			{
 				unsigned long long sp = 0;
 				asm volatile("mov %%rsp, %0" : "=r"(sp));
-				printf("[dbg] exec: entry[%u] rsp=%llx tid=%llu\n", exec_n,
-					sp, (unsigned long long)pthread_self());
+				printf("[dbg] exec: rsp=%p\n", (void*)sp);
 			}
-			exec_n++;
-		}
-		{
-			u8* jc = (u8*)JITCompile;
-			printf("[dbg] exec: jc bytes: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
-				jc[0], jc[1], jc[2], jc[3], jc[4], jc[5], jc[6], jc[7],
-				jc[8], jc[9], jc[10], jc[11], jc[12], jc[13], jc[14], jc[15]);
-		}
-		fflush(stdout);
-		{
-			extern BASEBLOCK* recROM_extern;
-			printf("[dbg] exec2: recROM0=%p recRAM0=%p\n",
-				(void*)recROM[0].GetFnptr(), (void*)recRAM[0].GetFnptr());
-			u8* p2 = (u8*)SysMemory::GetEERec();
-			printf("[dbg] exec2: code+04e: %02x %02x %02x %02x %02x %02x %02x %02x\n",
-				p2[0x4e], p2[0x4f], p2[0x50], p2[0x51], p2[0x52], p2[0x53], p2[0x54], p2[0x55]);
+			{
+				// Orbis: raw RSP at every EE entry (which thread/stack runs JIT?).
+				static unsigned exec_n = 0;
+				if (exec_n < 3)
+				{
+					unsigned long long sp = 0;
+					asm volatile("mov %%rsp, %0" : "=r"(sp));
+					printf("[dbg] exec: entry[%u] rsp=%llx tid=%llu\n", exec_n,
+						sp, (unsigned long long)pthread_self());
+				}
+				exec_n++;
+			}
+			{
+				u8* jc = (u8*)JITCompile;
+				printf("[dbg] exec: jc bytes: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+					jc[0], jc[1], jc[2], jc[3], jc[4], jc[5], jc[6], jc[7],
+					jc[8], jc[9], jc[10], jc[11], jc[12], jc[13], jc[14], jc[15]);
+			}
 			fflush(stdout);
+			{
+				extern BASEBLOCK* recROM_extern;
+				printf("[dbg] exec2: recROM0=%p recRAM0=%p\n",
+					(void*)recROM[0].GetFnptr(), (void*)recRAM[0].GetFnptr());
+				u8* p2 = (u8*)SysMemory::GetEERec();
+				printf("[dbg] exec2: code+04e: %02x %02x %02x %02x %02x %02x %02x %02x\n",
+					p2[0x4e], p2[0x4f], p2[0x50], p2[0x51], p2[0x52], p2[0x53], p2[0x54], p2[0x55]);
+				fflush(stdout);
+			}
 		}
 		((void (*)())EnterRecompiledCode)();
 
@@ -2750,11 +2771,12 @@ static void recRecompile(const u32 startpc)
 		const unsigned n = rec_probe++;
 		if (!lowest_rsp || rsp_now < lowest_rsp)
 			lowest_rsp = rsp_now;
-		if (n < 8 || (n % 100) == 0)
+		if (n < 8 || (g_ps4_rec_probe && (n % 100) == 0))
 		{
 			printf("[dbg] rec: recompile[%u] pc=%08x rsp=%p lowest=%p\n", n, startpc, rsp_now, lowest_rsp);
 			fflush(stdout);
 		}
+		if (g_ps4_rec_probe)
 		{
 			ps4::debug::set_line(4, "rec[%u] pc=%08x", n, startpc);
 			ps4::debug::set_line(5, "pc=%08x cy=%u", cpuRegs.pc, (unsigned)cpuRegs.cycle);
@@ -3547,38 +3569,43 @@ StartRecomp:
 
 	if (0)
 		printf("[dbg] blk: pc=%08x fnptr=%p x86size=%u insns=%u\n", s_pCurBlockEx->startpc, (void*)s_pCurBlockEx->fnptr, s_pCurBlockEx->x86size, s_pCurBlockEx->size);
-	if (s_pCurBlockEx->startpc == 0x00001000 || s_pCurBlockEx->startpc == 0x00005c30 ||
-		s_pCurBlockEx->startpc == 0x0000e530 || s_pCurBlockEx->startpc == 0x0000e4f8)
+	// (AI-assisted) PS5SX2 187: the BIOS-block dumps and the LEA survey (a byte scan of every new block)
+	// only with vm-rec-probe.
+	if (g_ps4_rec_probe) [[unlikely]]
 	{
-		const u32* ew = (const u32*)PSM(s_pCurBlockEx->startpc);
-		for (u32 w = 0; w < s_pCurBlockEx->size; w++)
-			printf("[dbg] eew+%02x: %08x\n", w * 4, ew[w]);
-		const u8* xb = (const u8*)s_pCurBlockEx->fnptr;
-		u32 xn = s_pCurBlockEx->x86size;
-		for (u32 o = 0; o < xn; o += 16)
+		if (s_pCurBlockEx->startpc == 0x00001000 || s_pCurBlockEx->startpc == 0x00005c30 ||
+			s_pCurBlockEx->startpc == 0x0000e530 || s_pCurBlockEx->startpc == 0x0000e4f8)
 		{
-			printf("[dbg] xb+%03x:", o);
-			for (u32 k = 0; k < 16 && o + k < xn; k++)
-				printf(" %02x", xb[o + k]);
-			printf("\n");
-		}
-	}
-	{
-		// Survey: what does each vmap LEA in the block ACTUALLY address?
-		const u8* b = (const u8*)s_pCurBlockEx->fnptr;
-		u32 n = s_pCurBlockEx->x86size;
-		int hits = 0;
-		for (u32 o = 0; o + 7 < n && hits < 8; o++)
-		{
-			if (b[o] == 0x48 && b[o + 1] == 0x8d && b[o + 2] == 0x14 && b[o + 3] == 0x25)
+			const u32* ew = (const u32*)PSM(s_pCurBlockEx->startpc);
+			for (u32 w = 0; w < s_pCurBlockEx->size; w++)
+				printf("[dbg] eew+%02x: %08x\n", w * 4, ew[w]);
+			const u8* xb = (const u8*)s_pCurBlockEx->fnptr;
+			u32 xn = s_pCurBlockEx->x86size;
+			for (u32 o = 0; o < xn; o += 16)
 			{
-				s32 d = (s32)((u32)b[o + 4] | ((u32)b[o + 5] << 8) | ((u32)b[o + 6] << 16) | ((u32)b[o + 7] << 24));
-				uptr base = (uptr)(b + o + 7) + (sptr)d;
-				printf("[dbg] leaprobe: blkpc=%08x off=%03x lea_base=%p\n", s_pCurBlockEx->startpc, o, (void*)base);
-				hits++;
+				printf("[dbg] xb+%03x:", o);
+				for (u32 k = 0; k < 16 && o + k < xn; k++)
+					printf(" %02x", xb[o + k]);
+				printf("\n");
 			}
 		}
-		fflush(stdout);
+		{
+			// Survey: what does each vmap LEA in the block ACTUALLY address?
+			const u8* b = (const u8*)s_pCurBlockEx->fnptr;
+			u32 n = s_pCurBlockEx->x86size;
+			int hits = 0;
+			for (u32 o = 0; o + 7 < n && hits < 8; o++)
+			{
+				if (b[o] == 0x48 && b[o + 1] == 0x8d && b[o + 2] == 0x14 && b[o + 3] == 0x25)
+				{
+					s32 d = (s32)((u32)b[o + 4] | ((u32)b[o + 5] << 8) | ((u32)b[o + 6] << 16) | ((u32)b[o + 7] << 24));
+					uptr base = (uptr)(b + o + 7) + (sptr)d;
+					printf("[dbg] leaprobe: blkpc=%08x off=%03x lea_base=%p\n", s_pCurBlockEx->startpc, o, (void*)base);
+					hits++;
+				}
+			}
+			fflush(stdout);
+		}
 	}
 	recPtr = xGetPtr();
 

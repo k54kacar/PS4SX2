@@ -126,6 +126,10 @@ namespace PS4Settings
 					"Upstream PR #7: keeps PS4SX2's GS speed settings (frame preloading, partial invalidation) that "
 					"PCSX2 otherwise resets; GameDB fixes stay on. Applies when the next game starts.",
 					"PS4SX2", "GSTuning", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
+				{nullptr, "Fast EE constant loads",
+					"From PS5SX2 (build 187), on by default: EE loads and stores at fixed addresses skip a push/pop "
+					"of a scratch register. Applies when the next game starts. Turn off if a game crashes.",
+					"PS4SX2", "RecConstFast", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
 			};
 			return options;
 		}

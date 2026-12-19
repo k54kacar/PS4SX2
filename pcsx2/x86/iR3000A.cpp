@@ -55,6 +55,7 @@
 using namespace x86Emitter;
 
 extern void psxBREAK();
+extern bool g_ps4_rec_probe; // ix86-32/iR5900.cpp
 
 u32 g_psxMaxRecMem = 0;
 
@@ -1648,7 +1649,8 @@ static void iopRecRecompile(const u32 startpc)
 	{
 		static unsigned iop_probe = 0;
 		const unsigned n = iop_probe++;
-		ps4::debug::set_line(6, "iop[%u] pc=%08x", n, startpc);
+		if (g_ps4_rec_probe) // (AI-assisted) PS5SX2 187: on-screen feed only with vm-rec-probe
+			ps4::debug::set_line(6, "iop[%u] pc=%08x", n, startpc);
 		(void)n;
 		{
 			unsigned long long sp = 0;
