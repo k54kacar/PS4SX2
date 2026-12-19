@@ -119,8 +119,8 @@ namespace PS4Settings
 				{"SYSTEM", "Fast boot", "Skips the PS2 BIOS start-up animation. Applies when the next game starts.",
 					"EmuCore", "EnableFastBoot", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
 				{"EXPERIMENTAL", "SMC page protection",
-					"Upstream PR #19: EE code on pages the game never writes to skips the per-block checks; can "
-					"speed up EE-heavy games. Applies when the next game starts. Turn off if a game crashes.",
+					"Upstream PR #19, on by default: EE code on pages the game never writes to skips the per-block "
+					"checks (GoW II +8-15 pp). Applies when the next game starts. Turn off if a game crashes.",
 					"PS4SX2", "PageSMC", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
 				{nullptr, "GS tuning",
 					"Upstream PR #7: keeps PS4SX2's GS speed settings (frame preloading, partial invalidation) that "

@@ -841,7 +841,9 @@ static void* RunVM(void*)
 	ProbeLog("PS4 audio configuration: %s (stereo PCM16 48 kHz, main port, explicit 0 dB; disable with /data/PS4SX2/vm-no-audio)\n",
 		audio_enabled ? "native AudioOut with TimeStretch" : "Null by marker");
 	// (AI-assisted) Experimental switches on the Settings page; the marker files give their defaults.
-	settings->SetBoolValue("PS4SX2", "PageSMC", access("/data/PS4SX2/vm-page-smc", F_OK) == 0);
+	// SMC page protection is on by default since the PKG-25 tests (GoW II, PoP WW, Spider-Man 2,
+	// 24: The Game stable and faster); /data/PS4SX2/vm-no-page-smc or the Settings page turns it off.
+	settings->SetBoolValue("PS4SX2", "PageSMC", access("/data/PS4SX2/vm-no-page-smc", F_OK) != 0);
 	settings->SetBoolValue("PS4SX2", "GSTuning", access("/data/PS4SX2/vm-gs-tuning", F_OK) == 0);
 	// (AI-assisted) Values chosen on the Settings page (/data/PS4SX2/settings.ini) replace the
 	// defaults and marker files above. Per-game files still override both.

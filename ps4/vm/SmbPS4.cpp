@@ -12,6 +12,7 @@
 #include <smb2/smb2.h>
 #include <smb2/libsmb2.h>
 
+#include <orbis/Sysmodule.h>
 #include <orbis/libkernel.h>
 
 #include <algorithm>
@@ -20,6 +21,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <iterator>
 #include <mutex>
 
 extern void ProbeLog(const char* format, ...);
@@ -36,16 +38,27 @@ namespace
 	SceRandomFn ResolveSceRandom()
 	{
 		static SceRandomFn fn = []() -> SceRandomFn {
-			int32_t result = 0;
-			const int32_t module = static_cast<int32_t>(
-				sceKernelLoadStartModule("/system/common/lib/libSceRandom.sprx", 0, nullptr, 0, nullptr, &result));
-			void* address = nullptr;
-			if (module >= 0 && sceKernelDlsym(module, "sceRandomGetRandomNumber", &address) == 0 && address)
+			// The direct path is not visible to applications (PKG-25: 0x80020002), so load the module
+			// through sysmodule and find its handle in the loaded-module list.
+			const int32_t load = sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM);
+			OrbisKernelModule handles[256] = {};
+			size_t count = 0;
+			const int32_t list = sceKernelGetModuleList(handles, std::size(handles), &count);
+			for (size_t i = 0; list == 0 && i < std::min(count, std::size(handles)); i++)
 			{
-				ProbeLog("SMB: libSceRandom loaded (module %#x)\n", module);
-				return reinterpret_cast<SceRandomFn>(address);
+				OrbisKernelModuleInfo info = {};
+				info.size = sizeof(info);
+				if (sceKernelGetModuleInfo(handles[i], &info) != 0 || !std::strstr(info.name, "libSceRandom"))
+					continue;
+				void* address = nullptr;
+				if (sceKernelDlsym(static_cast<int32_t>(handles[i]), "sceRandomGetRandomNumber", &address) == 0 && address)
+				{
+					ProbeLog("SMB: libSceRandom found (%s, handle %#x)\n", info.name, handles[i]);
+					return reinterpret_cast<SceRandomFn>(address);
+				}
 			}
-			ProbeLog("SMB: libSceRandom unavailable (module %#x); using the fallback generator\n", module);
+			ProbeLog("SMB: libSceRandom unavailable (sysmodule %#x, module list %#x, %zu modules); using the "
+			         "fallback generator\n", load, list, count);
 			return nullptr;
 		}();
 		return fn;
