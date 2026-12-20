@@ -150,6 +150,15 @@ namespace PS4Settings
 					"From PS5SX2 (build 187), on by default: EE loads and stores at fixed addresses skip a push/pop "
 					"of a scratch register. Applies when the next game starts. Turn off if a game crashes.",
 					"PS4SX2", "RecConstFast", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
+				{nullptr, "Fast GS memory clears",
+					"From PS5SX2, on by default: GS memory clears outside the page-aligned fast path fill whole 256-byte blocks "
+					"instead of pixel by pixel (Guitar Hero III: 6-7x less clearing time). Applies when the next game starts.",
+					"PS4SX2", "GSClearBlocks", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
+				{nullptr, "VIF dynarec",
+					"Test, off by default: compiles the VIF unpacks (geometry sent to the VUs) to native code, as PCSX2 on a PC does, "
+					"instead of a loop of small unpackers. Can help VU1-heavy games (God of War II). Applies when the next game "
+					"starts. Turn off if a game shows broken geometry or crashes.",
+					"PS4SX2", "VifDynarec", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
 			};
 			return options;
 		}

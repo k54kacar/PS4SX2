@@ -43,4 +43,6 @@ alignas(16) extern nVifStruct nVif[2];
 alignas(16) extern nVifCall nVifUpk[(2 * 2 * 16) * 4]; // ([USN][Masking][Unpack Type]) [curCycle]
 alignas(16) extern u32      nVifMask[3][4][4];         // [MaskNumber][CycleNumber][Vector]
 
-static constexpr bool newVifDynaRec = 0; // Orbis bring-up: avoid the native VIF code cache.
+// Orbis bring-up turned the VIF dynarec off (the native VIF code cache). (AI-assisted) PS4SX2: a switch again, Settings >
+// EXPERIMENTAL > VIF dynarec (off by default), set before the VM starts (main.cpp) and never changed while it runs.
+extern bool newVifDynaRec;

@@ -57,6 +57,7 @@ void VMHostDrainCPUQueue()
 }
 void VMHostPoll();
 extern void ProbeLog(const char*, ...);
+void PS4PrintClearStats(double interval_seconds, void (*log)(const char*, ...)); // GSRendererHW.cpp
 
 namespace BuildVersion
 {
@@ -290,6 +291,7 @@ void Host::OnPerformanceMetricsUpdated()
 	PS4EEEventProfile::LogInterval(profile_interval);
 	PS4GSProfile::LogInterval(profile_interval);
 	PS4WorkerProfile::LogInterval(profile_interval);
+	PS4PrintClearStats(profile_interval, &ProbeLog); // (AI-assisted) GSRendererHW.cpp: ClearGSLocalMemory's share
 	ProbeLog("Render configuration: internal_scale=%.2f aspect_mode=%u\n",
 		static_cast<double>(GSConfig.UpscaleMultiplier), static_cast<unsigned>(GSConfig.AspectRatio));
 }

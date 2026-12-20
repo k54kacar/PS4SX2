@@ -78,6 +78,8 @@ extern bool g_ps4_vtlb_bulk_register_cache;
 extern bool g_ps4_skip_smc_checks;
 extern bool g_ps4_page_smc;
 extern bool g_orbis_vtlb_pushpop; // pcsx2/x86/ix86-32/recVTLB.cpp
+extern bool g_ps4_gs_clear_pixels; // GSRendererHW.cpp (AI-assisted): Settings > EXPERIMENTAL > Fast GS memory clears off
+extern bool newVifDynaRec; // Vif_Unpack.cpp (AI-assisted): Settings > EXPERIMENTAL > VIF dynarec
 #endif
 extern bool g_ps4_gs_tuning; // pcsx2/VMManager.cpp
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
@@ -990,6 +992,8 @@ static void* RunVM(void*)
 	// PS5SX2 build 187 (emu-core-8): constant-address loads/stores without push/pop; on by default,
 	// /data/PS4SX2/vm-rec-vtlb-pushpop or the Settings page brings the old sequences back.
 	settings->SetBoolValue("PS4SX2", "RecConstFast", access("/data/PS4SX2/vm-rec-vtlb-pushpop", F_OK) != 0);
+	settings->SetBoolValue("PS4SX2", "GSClearBlocks", true); // (AI-assisted) PS5SX2 b64c022
+	settings->SetBoolValue("PS4SX2", "VifDynarec", false); // (AI-assisted) experiment, off by default
 	// Library cover style (Settings > LIBRARY): 0 = flat, 1 = 3D.
 	settings->SetIntValue("PS4SX2", "CoverStyle", 0);
 	settings->SetIntValue("PS4SX2", "DiscSpeed", 1); // (AI-assisted) Sony's faster drive speed for PS2 discs
@@ -1082,7 +1086,9 @@ static void* RunVM(void*)
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_page_smc = settings->GetBoolValue("PS4SX2", "PageSMC", g_ps4_page_smc);
 	g_orbis_vtlb_pushpop = !settings->GetBoolValue("PS4SX2", "RecConstFast", true);
+	newVifDynaRec = settings->GetBoolValue("PS4SX2", "VifDynarec", false);
 #endif
+	g_ps4_gs_clear_pixels = !settings->GetBoolValue("PS4SX2", "GSClearBlocks", true);
 	g_ps4_gs_tuning = settings->GetBoolValue("PS4SX2", "GSTuning", false);
 	if (g_ps4_gs_tuning)
 	{
@@ -1100,6 +1106,12 @@ static void* RunVM(void*)
 		g_ps4_gs_tuning ? "on" : "off",
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 		g_orbis_vtlb_pushpop ? "off" : "on");
+#else
+		"n/a");
+#endif
+	ProbeLog("Experimental: fast GS memory clears=%s, VIF dynarec=%s\n", g_ps4_gs_clear_pixels ? "off" : "on",
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+		newVifDynaRec ? "on" : "off");
 #else
 		"n/a");
 #endif
