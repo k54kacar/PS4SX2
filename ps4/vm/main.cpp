@@ -996,7 +996,6 @@ static void* RunVM(void*)
 	settings->SetBoolValue("PS4SX2", "VifDynarec", false); // (AI-assisted) experiment, off by default
 	// Library cover style (Settings > LIBRARY): 0 = flat, 1 = 3D.
 	settings->SetIntValue("PS4SX2", "CoverStyle", 0);
-	settings->SetIntValue("PS4SX2", "DiscSpeed", 1); // (AI-assisted) Sony's faster drive speed for PS2 discs
 	// (AI-assisted) Values chosen on the Settings page (/data/PS4SX2/settings.ini) replace the
 	// defaults and marker files above. Per-game files still override both.
 	PS4Settings::ApplyGlobal(*settings);

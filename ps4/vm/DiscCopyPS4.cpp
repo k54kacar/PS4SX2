@@ -117,9 +117,8 @@ namespace PS4DiscCopy
 		}
 	}
 
-	bool Job::Start(std::unique_ptr<PS4Disc::Reader>& reader, const std::string& title, bool faster, std::string& error)
+	bool Job::Start(std::unique_ptr<PS4Disc::Reader>& reader, const std::string& title, std::string& error)
 	{
-		m_faster = faster;
 		if (m_active)
 		{
 			error = "A copy is already running.";
@@ -192,54 +191,6 @@ namespace PS4DiscCopy
 		return nullptr;
 	}
 
-	// (AI-assisted) As PS5SX2 does before a copy (ProsperoDiscSpeed.cpp): time the drive as it is, then Sony's 8.0x and 3.2x
-	// settings on fresh parts of the disc, and copy at the fastest if it beats the drive as it was by 15%. PS5SX2 found its
-	// drive stuck at 2.0x (2.72 MB/s, as ours: 2.6) whatever the read size; 3.2x read 4.45 MB/s there, 8.0x was refused from
-	// an app. Needs proper testing on the PS4 drive.
-	void Job::ChooseSpeed()
-	{
-		m_speed_text.clear();
-		if (!m_faster)
-		{
-			ProbeLog("Disc copy: drive speed left as it is (Settings > Disc read speed)\n");
-			return;
-		}
-		ProbeLog("Disc copy: drive %s\n", m_reader->DriveName().c_str());
-		constexpr uint32_t first = 64 * 512, step = 24 * 512; // 64 MiB in, then 24 MiB further for each setting
-		const double base = m_reader->TimeReads(first, 8);
-		ProbeLog("Disc copy: drive as it is: %.2f MB/s\n", base);
-		struct Setting { uint8_t rotation; uint16_t speed; const char* name; };
-		static constexpr Setting settings[] = {{1, 0x80, "8.0x"}, {0, 0x32, "3.2x"}};
-		double best = base;
-		int best_index = -1;
-		for (int i = 0; i < 2; i++)
-		{
-			if (m_cancel.load(std::memory_order_relaxed))
-				return;
-			if (!m_reader->SetSpeed(settings[i].rotation, settings[i].speed))
-				continue;
-			const double mbs = m_reader->TimeReads(first + static_cast<uint32_t>(i + 1) * step, 8);
-			ProbeLog("Disc copy: at %s: %.2f MB/s\n", settings[i].name, mbs);
-			if (mbs > best)
-			{
-				best = mbs;
-				best_index = i;
-			}
-		}
-		if (best_index >= 0 && best > base * 1.15)
-		{
-			const Setting& chosen = settings[best_index];
-			if (m_reader->SetSpeed(chosen.rotation, chosen.speed))
-			{
-				m_speed_text = fmt::format("{}, {:.1f} MB/s", chosen.name, best);
-				ProbeLog("Disc copy: copying at %s (%.2f MB/s; as it was %.2f MB/s)\n", chosen.name, best, base);
-				return;
-			}
-		}
-		ProbeLog("Disc copy: no faster setting (best %.2f MB/s, as it was %.2f MB/s): drive back to 2.0x\n", best, base);
-		m_reader->SetSpeed(0, 0x20);
-	}
-
 	void Job::Run()
 	{
 		const int fd = open(m_part_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -250,10 +201,9 @@ namespace PS4DiscCopy
 			m_done.store(true, std::memory_order_release);
 			return;
 		}
-		m_choosing.store(true, std::memory_order_relaxed);
-		ChooseSpeed();
-		m_choosing.store(false, std::memory_order_relaxed);
-		m_start_us.store(NowUs(), std::memory_order_relaxed); // the rate and time left count from the copy itself
+		// Sony's speed command (PS5SX2) is refused by the PS4 drive (PS-SYSTEM 406R: sense 05/20/00), so the drive
+		// keeps its own speed; it read 2.6 and once 4.5 MB/s (PKG-46).
+		ProbeLog("Disc copy: drive %s\n", m_reader->DriveName().c_str());
 		const uint32_t chunk = std::min<uint32_t>(m_reader->CopyChunk(), 32);
 		std::vector<uint8_t> buffer(static_cast<size_t>(chunk) * 2048);
 		bool ok = true;
@@ -316,7 +266,7 @@ namespace PS4DiscCopy
 			const double seconds = static_cast<double>(NowUs() - m_start_us.load(std::memory_order_relaxed)) / 1e6;
 			m_succeeded = true;
 			m_message = "Copied to " + m_path + " (" + GB(static_cast<uint64_t>(m_sectors_total) * 2048) + " in " +
-			            Minutes(seconds) + (m_speed_text.empty() ? std::string() : ", drive at " + m_speed_text) + ").";
+			            Minutes(seconds) + ").";
 		}
 		ProbeLog("Disc copy: %s\n", m_message.c_str());
 		m_reader.reset(); // release the drive before the menu probes it again
@@ -334,8 +284,6 @@ namespace PS4DiscCopy
 
 	std::string Job::ProgressText() const
 	{
-		if (m_choosing.load(std::memory_order_relaxed))
-			return "Measuring the drive's read speed before the copy...";
 		const uint32_t done = m_sectors_done.load(std::memory_order_relaxed);
 		const uint64_t done_bytes = static_cast<uint64_t>(done) * 2048;
 		const uint64_t total_bytes = static_cast<uint64_t>(m_sectors_total) * 2048;

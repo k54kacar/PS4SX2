@@ -130,10 +130,6 @@ namespace PS4Settings
 					false},
 				{"SYSTEM", "Fast boot", "Skips the PS2 BIOS start-up animation. Applies when the next game starts.",
 					"EmuCore", "EnableFastBoot", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
-				{nullptr, "Disc read speed",
-					"PS2 discs in the PS4 drive. Faster sends Sony's own speed command (8x, else 3.2x) for playing and for "
-					"copying to an ISO; the drive's default for PS2 discs is 2x. Applies from the next disc start or copy.",
-					"PS4SX2", "DiscSpeed", Kind::Int, {{0, nullptr, "Drive default (2x)"}, {1, nullptr, "Faster (up to 8x)"}}, true},
 				{"LIBRARY", "Cover style",
 					"Covers in the game library: flat front covers, or 3D box covers where xlenore/ps2-covers has one "
 					"(flat otherwise). Missing covers are downloaded when the library is shown.",

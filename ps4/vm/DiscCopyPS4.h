@@ -24,8 +24,7 @@ namespace PS4DiscCopy
 
 		// Takes the probed reader. False (reader kept by the caller) with a message when the copy cannot
 		// start: file already there, not enough free space, folder not writable.
-		// faster: try Sony's drive speed command first (Settings > Disc read speed).
-		bool Start(std::unique_ptr<PS4Disc::Reader>& reader, const std::string& title, bool faster, std::string& error);
+		bool Start(std::unique_ptr<PS4Disc::Reader>& reader, const std::string& title, std::string& error);
 		bool Active() const { return m_active; }
 		// True once, when the worker has finished. The reader is released then.
 		bool Collect();
@@ -47,7 +46,6 @@ namespace PS4DiscCopy
 	private:
 		static void* Entry(void* context);
 		void Run();
-		void ChooseSpeed();
 
 		pthread_t m_thread{};
 		bool m_active = false;
@@ -56,11 +54,10 @@ namespace PS4DiscCopy
 		std::atomic<uint32_t> m_sectors_done{0};
 		uint32_t m_sectors_total = 0;
 		std::atomic<uint64_t> m_start_us{0};
-		std::atomic<bool> m_choosing{false}; // timing the drive speeds before the copy
+
 		std::unique_ptr<PS4Disc::Reader> m_reader;
 		std::string m_path, m_part_path, m_serial;
-		bool m_succeeded = false, m_cancelled = false, m_faster = true;
-		std::string m_speed_text; // "3.2x, 4.4 MB/s" for the result line
+		bool m_succeeded = false, m_cancelled = false;
 		std::string m_message;
 	};
 } // namespace PS4DiscCopy
