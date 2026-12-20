@@ -1002,6 +1002,9 @@ namespace PS4GameMenu
 					{
 						path = PS4Disc::DevicePath;
 						platform = GamePlatform::PS2;
+						// (AI-assisted) Settings > Disc read speed: Sony's faster drive setting while the game plays.
+						if (Host::GetBaseIntSettingValue("PS4SX2", "DiscSpeed", 1) != 0)
+							disc_probe.reader->UseFasterSpeed();
 						PS4Disc::Prepare(std::move(disc_probe.reader));
 						start = true;
 						ProbeLog("Game menu: selected physical DVD %s\n", title.c_str());
@@ -1265,7 +1268,8 @@ namespace PS4GameMenu
 				{
 					std::string error;
 					disc_copy_item = items[0];
-					if (disc_copy.Start(disc_probe.reader, items[0].name, error))
+					const bool faster = Host::GetBaseIntSettingValue("PS4SX2", "DiscSpeed", 1) != 0;
+					if (disc_copy.Start(disc_probe.reader, items[0].name, faster, error))
 					{
 						s_disc_copy_permille.store(0, std::memory_order_relaxed);
 						s_disc_copy_active.store(true, std::memory_order_relaxed);

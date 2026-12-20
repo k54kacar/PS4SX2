@@ -85,6 +85,13 @@ namespace PS4Settings
 					{{0, "Stretch", "Stretch"}, {1, "Auto 4:3/3:2", "Auto"}, {2, "4:3", "4:3"}, {3, "16:9", "16:9"},
 						{4, "10:7", "10:7"}},
 					false},
+				// (AI-assisted) PCSX2's TV shader slots; 1, 2, 3 and 5 are PS5SX2's filters (present.glsl, ORBIS_TVFX).
+				{nullptr, "TV filter",
+					"A retro look for the picture: Scanlines (a thin dark line between the 480 lines), VHS soft and VHS (a tape; "
+					"VHS wobbles like a worn one), CRT (a curved tube with beam lines). From PS5SX2. Costs a little GPU time.",
+					"EmuCore/GS", "TVShader", Kind::Int,
+					{{0, nullptr, "Off"}, {1, nullptr, "Scanlines"}, {2, nullptr, "VHS soft"}, {3, nullptr, "VHS"}, {5, nullptr, "CRT"}},
+					false},
 				{nullptr, "Widescreen patches",
 					"Use PCSX2's widescreen patch for every game that has one. Set the aspect ratio to Auto or 16:9. "
 					"Per game: Game settings > PATCHES.",
@@ -123,6 +130,10 @@ namespace PS4Settings
 					false},
 				{"SYSTEM", "Fast boot", "Skips the PS2 BIOS start-up animation. Applies when the next game starts.",
 					"EmuCore", "EnableFastBoot", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
+				{nullptr, "Disc read speed",
+					"PS2 discs in the PS4 drive. Faster sends Sony's own speed command (8x, else 3.2x) for playing and for "
+					"copying to an ISO; the drive's default for PS2 discs is 2x. Applies from the next disc start or copy.",
+					"PS4SX2", "DiscSpeed", Kind::Int, {{0, nullptr, "Drive default (2x)"}, {1, nullptr, "Faster (up to 8x)"}}, true},
 				{"LIBRARY", "Cover style",
 					"Covers in the game library: flat front covers, or 3D box covers where xlenore/ps2-covers has one "
 					"(flat otherwise). Missing covers are downloaded when the library is shown.",

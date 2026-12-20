@@ -37,6 +37,16 @@ namespace PS4Disc
 		// *bad_sector is the first sector that could not be read and error says why, in words for the menu.
 		bool ReadForCopy(uint32_t sector, uint32_t count, uint8_t* buffer, uint32_t* bad_sector, std::string& error);
 		uint32_t CopyChunk() const;
+		// (AI-assisted) Drive speed, with Sony's own read-speed command (CDB DB <rotation> <speed hi> <speed lo>, as
+		// SceShellCore's _AutoMounter::OpticalDisc::setSpeed sends it; found by PS5SX2). Only values from Sony's table:
+		// 1/0x80 = 8.0x, 0/0x32 = 3.2x, 0/0x20 = 2.0x (the drive's default for PS2 discs). Only sent to a Sony
+		// "PS-SYSTEM" drive. The reader puts 2.0x back when it closes. Needs proper testing on the PS4 drive.
+		bool SetSpeed(uint8_t rotation, uint16_t speed);
+		// Tries 8.0x, then 3.2x; true when one was accepted (no timing: for play).
+		bool UseFasterSpeed();
+		// MB/s over `mib` MiB from `first` (after a 2 MiB warm-up); 0 on a read error.
+		double TimeReads(uint32_t first, uint32_t mib);
+		const std::string& DriveName() const;
 
 	private:
 		friend bool Eject(std::string& error);

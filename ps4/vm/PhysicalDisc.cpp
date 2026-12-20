@@ -79,8 +79,15 @@ namespace PS4Disc
 		bool multi_sector = true;
 		uint32_t multi_failures = 0, prefetch_failures = 0;
 		uint64_t chunk_reads = 0, cache_hits = 0, prefetches = 0;
+		std::string drive; // INQUIRY vendor, product, revision
+		bool speed_changed = false; // Sony's speed command was sent: 2.0x goes back at close
 		~Impl()
 		{
+			if (fd >= 0 && speed_changed)
+			{
+				const uint8_t normal[12]{0xdb, 0, 0x00, 0x20};
+				ProbeLog("Physical disc: drive speed back to 2.0x (%s)\n", Command(normal, sizeof(normal), nullptr, 0, true, 0, 10000) ? "ok" : "refused");
+			}
 			if (fd >= 0)
 			{
 				ProbeLog("Physical disc: closing handle sectors_read=%llu read_retries=%llu failed=%d "
@@ -315,6 +322,22 @@ namespace PS4Disc
 		{
 			if (!Connect())
 				return false;
+			{
+				// (AI-assisted) INQUIRY: the drive's name, for the log and for Sony's speed command (PS-SYSTEM drives only).
+				std::array<uint8_t, 96> inquiry{};
+				const uint8_t cdb[6]{0x12, 0, 0, 0, 96, 0};
+				if (Command(cdb, sizeof(cdb), inquiry.data(), inquiry.size(), false, 36))
+				{
+					auto field = [&](size_t from, size_t to) {
+						std::string text(reinterpret_cast<const char*>(inquiry.data() + from), to - from);
+						while (!text.empty() && (text.back() == ' ' || text.back() == '\0'))
+							text.pop_back();
+						return text;
+					};
+					drive = field(8, 16) + " | " + field(16, 32) + " | " + field(32, 36);
+					ProbeLog("Physical disc: drive %s\n", drive.c_str());
+				}
+			}
 			if (!Ready())
 			{
 				if ((sense >> 16) != 6 && (cam_status & 0x3f) != 0x0b)
@@ -516,6 +539,47 @@ namespace PS4Disc
 		slot->used = ++r.use_clock;
 		std::memcpy(buffer, slot->data.data() + (sector - slot->start) * 2048, 2048);
 		return true;
+	}
+	const std::string& Reader::DriveName() const { return m_impl->drive; }
+	bool Reader::SetSpeed(uint8_t rotation, uint16_t speed)
+	{
+		auto& r = *m_impl;
+		std::lock_guard<std::mutex> lock(r.mutex);
+		if (r.drive.find("PS-SYSTEM") == std::string::npos)
+		{
+			ProbeLog("Physical disc: speed command not sent: drive '%s' is not a Sony PS-SYSTEM drive\n", r.drive.c_str());
+			return false;
+		}
+		const uint8_t cdb[12]{0xdb, static_cast<uint8_t>(rotation & 3), static_cast<uint8_t>(speed >> 8), static_cast<uint8_t>(speed & 0xff)};
+		const bool ok = r.Command(cdb, sizeof(cdb), nullptr, 0, true, 0, 10000);
+		ProbeLog("Physical disc: Sony speed command rotation %u speed %u.%ux (DB %02x %02x %02x): %s sense=%06x\n", rotation & 3,
+			(speed >> 4) & 15, speed & 15, rotation & 3, speed >> 8, speed & 0xff, ok ? "accepted" : "refused", ok ? 0u : r.sense);
+		if (ok)
+			r.speed_changed = !(rotation == 0 && speed == 0x20);
+		return ok;
+	}
+	bool Reader::UseFasterSpeed()
+	{
+		return SetSpeed(1, 0x80) || SetSpeed(0, 0x32);
+	}
+	double Reader::TimeReads(uint32_t first, uint32_t mib)
+	{
+		auto& r = *m_impl;
+		const uint32_t chunk = std::max<uint32_t>(1, std::min<uint32_t>(r.chunk, Impl::MaxChunk));
+		const uint32_t warm = 1024, timed = mib * 512; // 2 MiB warm-up, then `mib` MiB
+		if (first >= r.info.sectors || warm + timed > r.info.sectors - first)
+			return 0.0;
+		std::vector<uint8_t> buffer(chunk * 2048);
+		std::lock_guard<std::mutex> lock(r.mutex);
+		for (uint32_t s = first; s < first + warm; s += chunk)
+			if (!r.ReadChunk(s, std::min(chunk, first + warm - s), buffer.data()))
+				return 0.0;
+		const auto begin = std::chrono::steady_clock::now();
+		for (uint32_t s = first + warm; s < first + warm + timed; s += chunk)
+			if (!r.ReadChunk(s, std::min(chunk, first + warm + timed - s), buffer.data()))
+				return 0.0;
+		const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+		return seconds > 0.0 ? static_cast<double>(timed) * 2048.0 / (1024.0 * 1024.0) / seconds : 0.0;
 	}
 	uint32_t Reader::CopyChunk() const
 	{
