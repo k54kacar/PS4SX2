@@ -73,6 +73,12 @@ namespace PS4Settings
 					"Skips EE cycles in bursts. Stronger than the cycle rate; more games misbehave.",
 					"EmuCore/Speedhacks", "EECycleSkip", Kind::Int,
 					{{0, nullptr, "Off"}, {1, nullptr, "Mild"}, {2, nullptr, "Moderate"}, {3, nullptr, "Maximum"}}, false},
+				// (AI-assisted) The main VU1 clamp switch (PCSX2's "Normal" vs "None"); Sony's PS2 Classics configs set
+				// VU1 clamping per game too (--vu1-no-clamping). Needs proper testing on the console.
+				{nullptr, "VU1 clamping",
+					"How the VU1 (3D geometry) keeps floats in range. None skips the checks and is faster in VU1-heavy games "
+					"(God of War II); some games then show broken or missing geometry. Applies when the game starts.",
+					"EmuCore/CPU/Recompiler", "vu1Overflow", Kind::Bool, {{0, nullptr, "None (faster)"}, {1, nullptr, "Normal"}}, false},
 				{nullptr, "Fast CDVD",
 					"Reads the disc or ISO faster than a real PS2 drive: shorter loading, but some games hang.",
 					"EmuCore/Speedhacks", "fastCDVD", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, false},

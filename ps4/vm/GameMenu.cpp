@@ -56,6 +56,21 @@ namespace PS4GameMenu
 		constexpr const char* CoversDirectory = CoverCacheDirectory; // CoverDownload.h
 		constexpr const char* FavoritesFile = "/data/PS4SX2/favorites.txt";
 		constexpr const char* RecentFile = "/data/PS4SX2/recent.txt";
+		// (AI-assisted) The page a game was started from, and its path, so the menu reopens there after the game.
+		constexpr const char* LaunchPageFile = "/data/PS4SX2/menu-return.txt";
+		// (AI-assisted) A physical disc in Recent/Favorites: "disc:<SERIAL>|<title>" (no file path to point at).
+		constexpr const char* DiscEntryPrefix = "disc:";
+		bool IsDiscEntry(const std::string& path) { return path.rfind(DiscEntryPrefix, 0) == 0; }
+		std::string MakeDiscEntry(const std::string& serial, const std::string& title)
+		{
+			return std::string(DiscEntryPrefix) + serial + "|" + title;
+		}
+		void SplitDiscEntry(const std::string& entry, std::string& serial, std::string& title)
+		{
+			const size_t bar = entry.find('|');
+			serial = entry.substr(5, bar == std::string::npos ? std::string::npos : bar - 5);
+			title = bar == std::string::npos ? serial : entry.substr(bar + 1);
+		}
 		constexpr const char* UiAssetsDirectory = "/app0/resources/ui";
 		constexpr const char* IntroDirectory = "/app0/resources/intro";
 		constexpr size_t GridColumns = 4;
@@ -457,6 +472,18 @@ namespace PS4GameMenu
 			return success;
 		}
 
+		Item DiscEntryItem(const std::string& entry)
+		{
+			std::string serial, title;
+			SplitDiscEntry(entry, serial, title);
+			Item item{title + " (disc)", entry, LoadCover(serial + ".iso"), false};
+			if (!item.cover)
+				item.cover = LoadCover(title + ".iso");
+			item.serial = serial;
+			item.platform = GamePlatform::PS2;
+			return item;
+		}
+
 		std::vector<Item> BuildView(const std::vector<Item>& library, LibraryView view,
 			const std::vector<std::string>& favorites, const std::vector<std::string>& recent)
 		{
@@ -469,6 +496,12 @@ namespace PS4GameMenu
 			{
 				for (const std::string& path : recent)
 				{
+					if (IsDiscEntry(path))
+					{
+						items.push_back(DiscEntryItem(path));
+						items.back().favorite = ContainsPath(favorites, path);
+						continue;
+					}
 					const auto found = std::find_if(library.begin(), library.end(), [&](const Item& item) { return item.path == path; });
 					if (found != library.end())
 					{
@@ -484,6 +517,17 @@ namespace PS4GameMenu
 					item.favorite = ContainsPath(favorites, item.path);
 					if (view != LibraryView::Favorites || item.favorite)
 						items.push_back(std::move(item));
+				}
+				if (view == LibraryView::Favorites)
+				{
+					for (const std::string& path : favorites)
+					{
+						if (IsDiscEntry(path))
+						{
+							items.push_back(DiscEntryItem(path));
+							items.back().favorite = true;
+						}
+					}
 				}
 			}
 			if (items.empty())
@@ -847,6 +891,9 @@ namespace PS4GameMenu
 		size_t library_cover_index = 0;
 		std::string disc_status;
 		bool boot_disc_when_ready = false;
+		std::string boot_disc_serial, boot_disc_title; // (AI-assisted) a disc started from Recent/Favorites: the one to insert
+		LibraryView launch_view = LibraryView::Recent; // (AI-assisted) where X was pressed, saved for the return
+		std::string launch_path;
 		// (AI-assisted) Square on the Disc page copies the DVD to /data/PS4SX2/games; the job owns the
 		// reader meanwhile, and the Disc page keeps showing the disc being copied.
 		PS4DiscCopy::Job disc_copy;
@@ -936,6 +983,30 @@ namespace PS4GameMenu
 		// Library refreshes now begin a serialized cover queue. The UI remains
 		// responsive while each native HTTPS request completes in its own thread.
 		pump_library_cover();
+		{
+			// (AI-assisted) Back on the page the last game was started from, on that game.
+			unsigned saved_view = 0;
+			char saved_path[1024] = {};
+			if (FILE* file = std::fopen(LaunchPageFile, "rb"))
+			{
+				if (std::fscanf(file, "%u\n", &saved_view) == 1 && std::fgets(saved_path, sizeof(saved_path), file))
+					saved_path[std::strcspn(saved_path, "\r\n")] = '\0';
+				std::fclose(file);
+				ProbeLog("Game menu: returning to page %u (%s)\n", saved_view, saved_path);
+			}
+			if (saved_view < ViewCount && static_cast<LibraryView>(saved_view) != LibraryView::Settings &&
+				static_cast<LibraryView>(saved_view) != view)
+				set_view(static_cast<LibraryView>(saved_view));
+			if (saved_path[0] != '\0')
+			{
+				const auto found = std::find_if(items.begin(), items.end(), [&](const Item& item) { return item.path == saved_path; });
+				if (found != items.end())
+				{
+					selected = static_cast<size_t>(found - items.begin());
+					Publish(items, view);
+				}
+			}
+		}
 		for (;;)
 		{
 			// (AI-assisted) RetroAchievements: finish the token login while the menu is open (shows the
@@ -1007,11 +1078,34 @@ namespace PS4GameMenu
 						disc_cover.Start(disc.serial, {}, GamePlatform::PS2, s_cover_style_3d);
 					items = {{title, PS4Disc::DevicePath, std::move(cover), false}};
 					status = disc.serial + (disc.dual_type ? " | Dual-layer DVD | Press X to start." : " | DVD | Press X to start.");
+					if (boot_disc_when_ready && !boot_disc_serial.empty() && disc.serial != boot_disc_serial)
+					{
+						// (AI-assisted) Started from Recent/Favorites, but another disc is in the drive.
+						status = "Insert " + boot_disc_title + " (" + boot_disc_serial + ") and press X again. In the drive: " + title + ".";
+						disc_status = status;
+						boot_disc_when_ready = false;
+						boot_disc_serial.clear();
+					}
 					if (boot_disc_when_ready)
 					{
 						path = PS4Disc::DevicePath;
 						platform = GamePlatform::PS2;
 						s_selected_serial = disc.serial;
+						// (AI-assisted) Physical discs show in Recent (and can be favorites from there).
+						const std::string entry = MakeDiscEntry(disc.serial, title);
+						recent.erase(std::remove_if(recent.begin(), recent.end(), [&](const std::string& p) {
+							if (!IsDiscEntry(p))
+								return false;
+							std::string serial, name;
+							SplitDiscEntry(p, serial, name);
+							return serial == disc.serial;
+						}), recent.end());
+						recent.insert(recent.begin(), entry);
+						if (recent.size() > 24)
+							recent.resize(24);
+						SavePathList(RecentFile, recent);
+						if (launch_path.empty())
+							launch_path = entry;
 						PS4Disc::Prepare(std::move(disc_probe.reader));
 						start = true;
 						ProbeLog("Game menu: selected physical DVD %s\n", title.c_str());
@@ -1369,6 +1463,25 @@ namespace PS4GameMenu
 					status = "No game is available in this view.";
 				else if (chosen.platform == GamePlatform::PS1)
 					status = "Game settings are for PS2 games.";
+				else if (IsDiscEntry(chosen.path) && chosen.crc == 0)
+				{
+					// (AI-assisted) A disc in Recent/Favorites: its CRC comes from its settings file, if it has one.
+					const std::string prefix = chosen.serial + "_";
+					if (DIR* dir = opendir("/data/PS4SX2/gamesettings"))
+					{
+						while (const dirent* entry = readdir(dir))
+						{
+							const std::string name = entry->d_name;
+							if (name.size() == prefix.size() + 12 && name.compare(0, prefix.size(), prefix) == 0)
+								chosen.crc = static_cast<u32>(std::strtoul(name.substr(prefix.size(), 8).c_str(), nullptr, 16));
+						}
+						closedir(dir);
+					}
+					if (chosen.crc != 0 && PS4Settings::OpenGameFor(chosen.serial, chosen.crc, chosen.name))
+						status.clear();
+					else
+						status = "Insert the disc and press Options on the Disc page for its settings.";
+				}
 				else
 				{
 					std::string serial = chosen.serial;
@@ -1448,9 +1561,28 @@ namespace PS4GameMenu
 					Threading::Sleep(16);
 					continue;
 				}
+				launch_view = view;
+				launch_path = items[selected].path;
+				if (IsDiscEntry(items[selected].path))
+				{
+					// (AI-assisted) A disc from Recent/Favorites: read the drive on the Disc page and start it if it is
+					// that disc. The menu comes back to this page after the game.
+					SplitDiscEntry(items[selected].path, boot_disc_serial, boot_disc_title);
+					set_view(LibraryView::Disc);
+					if (disc_probe.active)
+						boot_disc_when_ready = true;
+					else
+						probe_disc(true);
+					status = "Reading the drive for " + boot_disc_title + "...";
+					Present(selected, status, connected, false, false, false);
+					Threading::Sleep(16);
+					continue;
+				}
 				if (view == LibraryView::Disc)
 				{
 					// Re-probe before launch, so an ejected/replaced DVD cannot use old metadata.
+					boot_disc_serial.clear();
+					launch_path.clear();
 					probe_disc(true);
 					Present(selected, status, connected, false, false, false);
 					Threading::Sleep(16);
@@ -1501,6 +1633,15 @@ namespace PS4GameMenu
 			Present(selected, connected ? (view == LibraryView::Disc && status.empty() ? disc_status : status) : "Connect a controller to choose a game.", connected,
 				sidebar_focused, false, false);
 			Threading::Sleep(16);
+		}
+		if (start)
+		{
+			// (AI-assisted) Remember where this game was started (see LaunchPageFile).
+			if (FILE* file = std::fopen(LaunchPageFile, "wb"))
+			{
+				std::fprintf(file, "%u\n%s\n", static_cast<unsigned>(launch_view), launch_path.c_str());
+				std::fclose(file);
+			}
 		}
 		// (AI-assisted) Leaving the menu stops a running disc copy (its part file is removed).
 		if (disc_copy.Active())
