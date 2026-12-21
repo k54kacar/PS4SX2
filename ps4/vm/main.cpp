@@ -39,6 +39,7 @@
 #include <ctime>
 #include "ps4/core/IPUProfilePS4.h"
 #include "ps4/core/EEEventProfilePS4.h"
+#include "ps4/core/IOPProfilePS4.h"
 #include "ps4/core/EEHotspotsPS4.h"
 #include "ps4/core/GSProfilePS4.h"
 #include "HostPollGate.h"
@@ -1249,6 +1250,8 @@ static void* RunVM(void*)
 		const bool performance_profile = access("/data/PS4SX2/vm-profile-perf", F_OK) == 0 &&
 		                                 access("/data/PS4SX2/vm-no-perf-profile", F_OK) != 0;
 		PS4WorkerProfile::enabled.store(performance_profile, std::memory_order_relaxed);
+		PS4IOPProfile::s_state.enabled = access("/data/PS4SX2/vm-profile-iop", F_OK) == 0; // (AI-assisted)
+		ProbeLog("IOP profile: %s\n", PS4IOPProfile::s_state.enabled ? "on (marker vm-profile-iop)" : "off");
 		PS4EEEventProfile::s_sampling.enabled = ((performance_profile || access("/data/PS4SX2/vm-profile-ee", F_OK) == 0) && access("/data/PS4SX2/vm-no-ee-profile", F_OK) != 0) || s_verbose_diag;
 		PS4EEEventProfile::s_sampling.gaps_only = false;
 		PS4EEEventProfile::s_sampling.gap_observer = PS4EEEventProfile::RecordGap;

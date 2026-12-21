@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/IOPProfilePS4.h"
+#endif
 #include "Common.h"
 #include "OrbisEEDiag.h" // vk-285-100
 #include "OrbisEEHle.h" // vk-285-102
@@ -466,12 +469,34 @@ __fi void _cpuEventTest_Shared()
 		//if( EEsCycle < -450 )
 		//	Console.WriteLn( " IOP ahead by: %d cycles", -EEsCycle );
 
+#if defined(PCSX2_PS4_VM_BOOT)
+		// (AI-assisted) IOP profile (marker vm-profile-iop): time and cycles of this IOP slice, and where it ended.
+		const bool iop_profile = PS4IOPProfile::s_state.enabled;
+		const std::uint64_t iop_t0 = iop_profile ? PS4IOPProfile::Now() : 0;
+		const u64 iop_c0 = psxRegs.cycle;
+#endif
 		EEsCycle = psxCpu->ExecuteBlock(EEsCycle);
+#if defined(PCSX2_PS4_VM_BOOT)
+		if (iop_profile)
+		{
+			PS4IOPProfile::s_state.exec_ticks += PS4IOPProfile::Now() - iop_t0;
+			PS4IOPProfile::s_state.iop_cycles += psxRegs.cycle - iop_c0;
+			PS4IOPProfile::s_state.slices++;
+			PS4IOPProfile::SampleSliceEnd(psxRegs.pc);
+		}
+#endif
 
 		iopEventAction = false;
 	}
 
+#if defined(PCSX2_PS4_VM_BOOT)
+	const std::uint64_t iop_event_t0 = PS4IOPProfile::s_state.enabled ? PS4IOPProfile::Now() : 0;
 	iopEventTest();
+	if (PS4IOPProfile::s_state.enabled)
+		PS4IOPProfile::s_state.event_ticks += PS4IOPProfile::Now() - iop_event_t0;
+#else
+	iopEventTest();
+#endif
 #if defined(PCSX2_PS4_VM_BOOT)
 	event_profile.Checkpoint(PS4EEEventProfile::Phase::IOP);
 #endif

@@ -7,6 +7,9 @@
 // This module contains (most!) stuff which is directly related to SPU2 emulation.
 // Contents should be cross-platform compatible whenever possible.
 
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/IOPProfilePS4.h"
+#endif
 #include "IopCounters.h"
 #include "IopDma.h"
 #include "IopHw.h"
@@ -314,7 +317,26 @@ __forceinline void CheckDMAProgress(int cid)
 static constexpr uint TickInterval = 768;
 static constexpr int SanityInterval = 4800;
 
+#if defined(PCSX2_PS4_VM_BOOT)
+static void TimeUpdateBody(u64 cClocks);
+// (AI-assisted) IOP profile: SPU2 mixing time (outermost call only).
+void TimeUpdate(u64 cClocks)
+{
+	if (!PS4IOPProfile::s_state.enabled || PS4IOPProfile::s_state.spu2_depth != 0)
+	{
+		TimeUpdateBody(cClocks);
+		return;
+	}
+	PS4IOPProfile::s_state.spu2_depth++;
+	const std::uint64_t t0 = PS4IOPProfile::Now();
+	TimeUpdateBody(cClocks);
+	PS4IOPProfile::s_state.spu2_ticks += PS4IOPProfile::Now() - t0;
+	PS4IOPProfile::s_state.spu2_depth--;
+}
+static __forceinline void TimeUpdateBody(u64 cClocks)
+#else
 __forceinline void TimeUpdate(u64 cClocks)
+#endif
 {
 	u32 dClocks = cClocks - lClocks;
 
