@@ -855,6 +855,37 @@ static void ConfigureRetroAchievements(SettingsInterface& settings)
 }
 
 
+// (AI-assisted) The game's own settings file (gamesettings/<SERIAL>_<CRC>.ini) by serial alone, before the VM knows the
+// CRC: the first file whose name starts with "<SERIAL>_". Null when there is none or the serial is unknown.
+static std::unique_ptr<INISettingsInterface> LoadGameSettingsForSerial(const std::string& serial)
+{
+	if (serial.empty())
+		return nullptr;
+	const std::string folder = EmuFolders::GameSettings;
+	DIR* dir = opendir(folder.c_str());
+	if (!dir)
+		return nullptr;
+	std::string found;
+	const std::string prefix = serial + "_";
+	while (const dirent* entry = readdir(dir))
+	{
+		const std::string name = entry->d_name;
+		if (name.size() > prefix.size() + 4 && name.compare(0, prefix.size(), prefix) == 0 &&
+			name.compare(name.size() - 4, 4, ".ini") == 0)
+		{
+			found = folder + "/" + name;
+			break;
+		}
+	}
+	closedir(dir);
+	if (found.empty())
+		return nullptr;
+	auto ini = std::make_unique<INISettingsInterface>(found);
+	if (!ini->Load())
+		return nullptr;
+	return ini;
+}
+
 static void* RunVM(void*)
 {
 	PS4ThreadAffinity::PinCurrentThread("EE", 2);
@@ -993,7 +1024,7 @@ static void* RunVM(void*)
 	// /data/PS4SX2/vm-rec-vtlb-pushpop or the Settings page brings the old sequences back.
 	settings->SetBoolValue("PS4SX2", "RecConstFast", access("/data/PS4SX2/vm-rec-vtlb-pushpop", F_OK) != 0);
 	settings->SetBoolValue("PS4SX2", "GSClearBlocks", true); // (AI-assisted) PS5SX2 b64c022
-	settings->SetBoolValue("PS4SX2", "VifDynarec", false); // (AI-assisted) experiment, off by default
+	settings->SetBoolValue("PS4SX2", "VifDynarec", true); // (AI-assisted) on since PKG-52 (GoW II gameplay +6%)
 	// Library cover style (Settings > LIBRARY): 0 = flat, 1 = 3D.
 	settings->SetIntValue("PS4SX2", "CoverStyle", 0);
 	// (AI-assisted) Values chosen on the Settings page (/data/PS4SX2/settings.ini) replace the
@@ -1082,13 +1113,25 @@ static void* RunVM(void*)
 	settings->SetBoolValue("EmuCore", "EnableFastBootFastForward", fast_boot);
 	// (AI-assisted) Experimental switches from the Settings page (upstream PRs #19 and #7). Both are
 	// read here, before the VM starts; needs proper testing on the console.
+	// (AI-assisted) A game's own value (its gamesettings file, set via Options > Game settings) goes before the global
+	// one. The file is found by serial: the CRC is not known before the game boots.
+	std::unique_ptr<INISettingsInterface> game_experimental = LoadGameSettingsForSerial(PS4GameMenu::SelectedSerial());
+	const auto experimental = [&](const char* key, bool fallback) {
+		bool value = settings->GetBoolValue("PS4SX2", key, fallback);
+		if (game_experimental && game_experimental->ContainsValue("PS4SX2", key))
+		{
+			value = game_experimental->GetBoolValue("PS4SX2", key, value);
+			ProbeLog("Experimental: %s = %s for this game (%s)\n", key, value ? "on" : "off", game_experimental->GetFileName().c_str());
+		}
+		return value;
+	};
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
-	g_ps4_page_smc = settings->GetBoolValue("PS4SX2", "PageSMC", g_ps4_page_smc);
-	g_orbis_vtlb_pushpop = !settings->GetBoolValue("PS4SX2", "RecConstFast", true);
-	newVifDynaRec = settings->GetBoolValue("PS4SX2", "VifDynarec", false);
+	g_ps4_page_smc = experimental("PageSMC", g_ps4_page_smc);
+	g_orbis_vtlb_pushpop = !experimental("RecConstFast", true);
+	newVifDynaRec = experimental("VifDynarec", true);
 #endif
-	g_ps4_gs_clear_pixels = !settings->GetBoolValue("PS4SX2", "GSClearBlocks", true);
-	g_ps4_gs_tuning = settings->GetBoolValue("PS4SX2", "GSTuning", false);
+	g_ps4_gs_clear_pixels = !experimental("GSClearBlocks", true);
+	g_ps4_gs_tuning = experimental("GSTuning", false);
 	if (g_ps4_gs_tuning)
 	{
 		// Keep paltex/frame preloading/partial invalidation through MaskUserHacks(); GameDB still

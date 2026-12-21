@@ -137,24 +137,24 @@ namespace PS4Settings
 				{"EXPERIMENTAL", "SMC page protection",
 					"Upstream PR #19, on by default: EE code on pages the game never writes to skips the per-block "
 					"checks (GoW II +8-15 pp). Applies when the next game starts. Turn off if a game crashes.",
-					"PS4SX2", "PageSMC", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
+					"PS4SX2", "PageSMC", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, false},
 				{nullptr, "GS tuning",
 					"Upstream PR #7: keeps PS4SX2's GS speed settings (frame preloading, partial invalidation) that "
 					"PCSX2 otherwise resets; GameDB fixes stay on. Applies when the next game starts.",
-					"PS4SX2", "GSTuning", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
+					"PS4SX2", "GSTuning", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, false},
 				{nullptr, "Fast EE constant loads",
 					"From PS5SX2 (build 187), on by default: EE loads and stores at fixed addresses skip a push/pop "
 					"of a scratch register. Applies when the next game starts. Turn off if a game crashes.",
-					"PS4SX2", "RecConstFast", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
+					"PS4SX2", "RecConstFast", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, false},
 				{nullptr, "Fast GS memory clears",
 					"From PS5SX2, on by default: GS memory clears outside the page-aligned fast path fill whole 256-byte blocks "
 					"instead of pixel by pixel (Guitar Hero III: 6-7x less clearing time). Applies when the next game starts.",
-					"PS4SX2", "GSClearBlocks", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
+					"PS4SX2", "GSClearBlocks", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, false},
 				{nullptr, "VIF dynarec",
-					"Test, off by default: compiles the VIF unpacks (geometry sent to the VUs) to native code, as PCSX2 on a PC does, "
+					"On by default since PKG-52 (God of War II gameplay +6%): compiles the VIF unpacks (geometry sent to the VUs) to native code, as PCSX2 on a PC does, "
 					"instead of a loop of small unpackers. Can help VU1-heavy games (God of War II). Applies when the next game "
 					"starts. Turn off if a game shows broken geometry or crashes.",
-					"PS4SX2", "VifDynarec", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
+					"PS4SX2", "VifDynarec", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, false},
 			};
 			return options;
 		}

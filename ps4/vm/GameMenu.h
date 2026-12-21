@@ -8,6 +8,9 @@ namespace PS4GameMenu
 {
 	// CPU thread, after CPUThreadInitialize. Empty path means BIOS; false means exit/error.
 	bool Select(int& pad, std::string& path, GamePlatform& platform);
+	// (AI-assisted) Serial of the game Select returned (disc, image or network game; empty when unknown), so
+	// main.cpp can read the game's own EXPERIMENTAL switches before the VM starts.
+	const std::string& SelectedSerial();
 	// GS thread only, called from RenderOSD for the launcher or pause panel.
 	bool Render();
 	// CPU thread: update the full-screen boot artwork and its real startup stage.

@@ -14,6 +14,8 @@
 #include "GameDatabase.h"
 #include "GameList.h"
 #include "CDVD/IsoFileFormats.h"
+#include "CDVD/CDVD.h"
+#include "CDVD/CDVDcommon.h"
 #include "common/Error.h"
 #include "MTGS.h"
 #include "GS/GS.h"
@@ -297,7 +299,7 @@ namespace PS4GameMenu
 				return;
 			static constexpr const char* names[] = {
 				"menu_logo", "menu_biblioteca", "menu_disc", "menu_recentes", "menu_favoritos", "menu_configuracoes", "status_controle",
-				"controle_x", "controle_bola", "controle_options", "controle_quadrado", "controle_triangulo", "controle_l1", "controle_r1",
+				"controle_x", "controle_bola", "controle_options", "controle_touchpad", "controle_quadrado", "controle_triangulo", "controle_l1", "controle_r1",
 				"navegacao_esquerda", "navegacao_direita", "loading_carousel_1", "loading_carousel_2",
 				"loading_carousel_3", "loading_carousel_4"};
 			for (const char* name : names)
@@ -745,8 +747,15 @@ namespace PS4GameMenu
 		}
 	} // namespace
 
+	namespace
+	{
+		std::string s_selected_serial;
+	}
+	const std::string& SelectedSerial() { return s_selected_serial; }
+
 	bool Select(int& pad, std::string& path, GamePlatform& platform)
 	{
+		s_selected_serial.clear();
 		platform = GamePlatform::Unknown;
 		ProbeLog("STAGE: Game menu\n");
 		if (!MTGS::WaitForOpen())
@@ -1002,6 +1011,7 @@ namespace PS4GameMenu
 					{
 						path = PS4Disc::DevicePath;
 						platform = GamePlatform::PS2;
+						s_selected_serial = disc.serial;
 						PS4Disc::Prepare(std::move(disc_probe.reader));
 						start = true;
 						ProbeLog("Game menu: selected physical DVD %s\n", title.c_str());
@@ -1106,6 +1116,12 @@ namespace PS4GameMenu
 					sidebar_focused = !game_page;
 					status = game_page ? "Changes for " + items[selected].name + " apply when it starts." :
 					                     "Settings saved. They apply when a game starts.";
+					if (game_page && view == LibraryView::Disc && !disc_probe.reader && !disc_probe.active)
+					{
+						const std::string result = status;
+						probe_disc(false); // the settings page used up the probed reader
+						status = disc_status = result;
+					}
 				}
 				else if (pressed & ORBIS_PAD_BUTTON_CROSS)
 					PS4Settings::HandleInput(PS4Settings::Input::Confirm);
@@ -1279,7 +1295,50 @@ namespace PS4GameMenu
 			}
 			if ((pressed & ORBIS_PAD_BUTTON_OPTIONS) && view == LibraryView::Disc)
 			{
-				// (AI-assisted) Eject the DVD. Needs proper testing: the PS4 may not let an app eject.
+				// (AI-assisted) Options: the disc's game settings, as on the other pages. The settings file is named
+				// after the serial and the ELF CRC, read here through the disc source (the probed reader is used up;
+				// the Disc page reads the drive again when the panel closes).
+				if (disc_copy.Active())
+					status = "The disc is being copied. Square cancels the copy first.";
+				else if (disc_probe.active)
+					status = "Wait until the disc has been read.";
+				else if (!disc_probe.reader || items.empty() || items[0].path != PS4Disc::DevicePath)
+					status = "No PS2 DVD detected. Insert one and press Triangle.";
+				else
+				{
+					Present(selected, "Reading the disc...", connected, sidebar_focused, false, false);
+					const std::string title = items[0].name;
+					std::string serial = disc_probe.reader->GetInfo().serial;
+					u32 crc = 0;
+					PS4Disc::Prepare(std::move(disc_probe.reader));
+					Error open_error;
+					CDVD = &CDVDapi_Disc;
+					if (CDVD->open(PS4Disc::DevicePath, &open_error))
+					{
+						std::string read_serial;
+						DoCDVDdetectDiskType();
+						cdvdGetDiscInfo(&read_serial, nullptr, nullptr, nullptr, &crc, nullptr);
+						DoCDVDclose();
+						if (!read_serial.empty())
+							serial = read_serial;
+					}
+					ProbeLog("Game menu: disc game settings id serial=%s crc=%08X%s\n", serial.c_str(), crc,
+						open_error.IsValid() ? (" (" + open_error.GetDescription() + ")").c_str() : "");
+					if (crc != 0 && PS4Settings::OpenGameFor(serial, crc, title))
+					{
+						status.clear();
+						sidebar_focused = false;
+					}
+					else
+					{
+						status = "Could not read this disc's serial and CRC (needed for its settings).";
+						probe_disc(false);
+					}
+				}
+			}
+			if ((pressed & ORBIS_PAD_BUTTON_TOUCH_PAD) && view == LibraryView::Disc)
+			{
+				// (AI-assisted) Eject the DVD (touchpad; Options opens the disc's game settings).
 				if (disc_copy.Active())
 					status = "The disc is being copied. Square cancels the copy first.";
 				else if (disc_probe.active)
@@ -1435,6 +1494,7 @@ namespace PS4GameMenu
 					start = true;
 					ProbeLog("Game menu: selected %s\n", path.c_str());
 					platform = items[selected].platform;
+					s_selected_serial = items[selected].serial;
 					break;
 				}
 			}
@@ -1945,10 +2005,12 @@ namespace PS4GameMenu
 			text(538, 1023, 16, white, copying ? "Cancel copy" : "Copy to ISO");
 			image("controle_triangulo", 700, 1001, 30, 30);
 			text(738, 1023, 16, copying ? muted : white, "Refresh disc");
-			image("controle_options", 900, 1001, 42, 30);
-			text(950, 1023, 16, copying ? muted : white, "Eject");
-			image("controle_bola", 1060, 1001, 30, 30);
-			text(1098, 1023, 16, muted, "Exit");
+			image("controle_options", 870, 1001, 42, 30);
+			text(920, 1023, 16, copying ? muted : white, "Game settings");
+			image("controle_touchpad", 1050, 1001, 42, 30);
+			text(1100, 1023, 16, copying ? muted : white, "Eject");
+			image("controle_bola", 1160, 1001, 30, 30);
+			text(1198, 1023, 16, muted, "Exit");
 		}
 		else
 		{
