@@ -54,6 +54,7 @@ void SPU2readDMA4Mem(u16* pMem, u32 size) // size now in 16bit units
 
 	SPU2::FileLog("[%10d] SPU2 readDMA4Mem size %x\n", Cycles, size << 1);
 	Cores[0].DoDMAread(pMem, size);
+	SPU2BatchReschedule();
 }
 
 void SPU2writeDMA4Mem(u16* pMem, u32 size) // size now in 16bit units
@@ -63,6 +64,7 @@ void SPU2writeDMA4Mem(u16* pMem, u32 size) // size now in 16bit units
 	SPU2::FileLog("[%10d] SPU2 writeDMA4Mem size %x at address %x\n", Cycles, size << 1, Cores[0].TSA);
 
 	Cores[0].DoDMAwrite(pMem, size);
+	SPU2BatchReschedule();
 }
 
 void SPU2interruptDMA4()
@@ -89,6 +91,7 @@ void SPU2readDMA7Mem(u16* pMem, u32 size)
 
 	SPU2::FileLog("[%10d] SPU2 readDMA7Mem size %x\n", Cycles, size << 1);
 	Cores[1].DoDMAread(pMem, size);
+	SPU2BatchReschedule();
 }
 
 void SPU2writeDMA7Mem(u16* pMem, u32 size)
@@ -98,6 +101,7 @@ void SPU2writeDMA7Mem(u16* pMem, u32 size)
 	SPU2::FileLog("[%10d] SPU2 writeDMA7Mem size %x at address %x\n", Cycles, size << 1, Cores[1].TSA);
 
 	Cores[1].DoDMAwrite(pMem, size);
+	SPU2BatchReschedule();
 }
 
 void SPU2::CreateOutputStream()
@@ -228,6 +232,7 @@ bool SPU2::IsAudioCaptureActive()
 void SPU2::InternalReset(bool psxmode)
 {
 	spu2Mix = MULTI_ISA_SELECT(spu2Mix);
+	spu2MixBatch = MULTI_ISA_SELECT(spu2MixBatch);
 	ReverbDownsample = MULTI_ISA_SELECT(ReverbDownsample);
 	ReverbUpsample = MULTI_ISA_SELECT(ReverbUpsample);
 
@@ -455,6 +460,7 @@ void SPU2write(u32 rmem, u16 value)
 #endif
 		SPU2_FastWrite(rmem, value);
 	}
+	SPU2BatchReschedule(); // the write may have enabled an IRQ or a transfer
 }
 
 s32 SPU2freeze(FreezeAction mode, freezeData* data)

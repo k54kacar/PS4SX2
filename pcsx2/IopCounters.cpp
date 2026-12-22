@@ -479,10 +479,21 @@ void psxRcntUpdate()
 		_rcntTestTarget(i);
 	}
 
-	const u32 spu2_delta = (psxRegs.cycle - lClocks) % 768;
-	psxCounters[6].startCycle = psxRegs.cycle - spu2_delta;
-	psxCounters[6].deltaCycles = psxCounters[6].rate;
-	SPU2async();
+	// (AI-assisted) "Fast audio": let samples collect and mix them as one block (SPU2BatchTicks in spu2sys.cpp).
+	const u32 spu2_batch = SPU2BatchTicks();
+	const u64 spu2_pending = psxRegs.cycle - lClocks;
+	if (spu2_batch > 1 && spu2_pending < static_cast<u64>(spu2_batch) * 768)
+	{
+		psxCounters[6].startCycle = psxRegs.cycle;
+		psxCounters[6].deltaCycles = static_cast<s32>(spu2_batch * 768 - static_cast<u32>(spu2_pending));
+	}
+	else
+	{
+		const u32 spu2_delta = (psxRegs.cycle - lClocks) % 768;
+		psxCounters[6].startCycle = psxRegs.cycle - spu2_delta;
+		psxCounters[6].deltaCycles = psxCounters[6].rate;
+		SPU2async();
+	}
 	psxNextDeltaCounter = psxCounters[6].deltaCycles;
 
 	DEV9async(1);    

@@ -16,6 +16,11 @@
 #include "common/Timer.h"
 
 #include "SoundTouch.h"
+#if defined(PCSX2_PS4)
+#include "ps4/core/ThreadAffinityPS4.h"
+extern bool g_ps4_spu2_fast; // spu2sys.cpp: Settings > EXPERIMENTAL > Fast audio
+extern void ProbeLog(const char* format, ...);
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -56,6 +61,9 @@ AudioStream::AudioStream(u32 sample_rate, const AudioStreamParameters& parameter
 
 AudioStream::~AudioStream()
 {
+#if defined(PCSX2_PS4)
+	StretchWorkerStop();
+#endif
 	DestroyBuffer();
 }
 
@@ -430,6 +438,10 @@ void AudioStream::EmptyBuffer()
 		m_expand_buffer_pos = 0;
 	}
 
+#if defined(PCSX2_PS4)
+	std::lock_guard stretch_lock(m_stretch_mutex);
+	m_stretch_tail.store(m_stretch_head.load(std::memory_order_acquire), std::memory_order_release); // drop queued chunks
+#endif
 	if (IsStretchEnabled())
 	{
 		m_soundtouch->clear();
@@ -450,6 +462,9 @@ void AudioStream::UpdateTargetTempo(float tempo)
 	if (!IsStretchEnabled())
 		return;
 
+#if defined(PCSX2_PS4)
+	std::lock_guard stretch_lock(m_stretch_mutex);
+#endif
 	// undo sqrt()
 	if (tempo)
 		tempo *= tempo;
@@ -474,6 +489,9 @@ void AudioStream::SetStretchEnabled(bool enabled)
 	if (!paused)
 		SetPaused(true);
 
+#if defined(PCSX2_PS4)
+	StretchWorkerStop(); // starts again with the next chunk
+#endif
 	DestroyBuffer();
 	StretchDestroy();
 	m_stretch_enabled = enabled;
@@ -563,6 +581,20 @@ void AudioStream::WriteChunk(const SampleType* chunk)
 		return;
 	}
 
+#if defined(PCSX2_PS4)
+	if (!IsExpansionEnabled() && g_ps4_spu2_fast && StretchWorkerStart())
+	{
+		const u32 head = m_stretch_head.load(std::memory_order_relaxed);
+		if (head - m_stretch_tail.load(std::memory_order_acquire) >= STRETCH_QUEUE_CHUNKS)
+			return; // the worker is a third of a second behind: drop this chunk rather than stall the EE
+		std::memcpy(&m_stretch_queue[(head % STRETCH_QUEUE_CHUNKS) * CHUNK_SIZE * NUM_INPUT_CHANNELS], chunk,
+			CHUNK_SIZE * NUM_INPUT_CHANNELS * sizeof(SampleType));
+		m_stretch_head.store(head + 1, std::memory_order_release);
+		m_stretch_work.Post();
+		return;
+	}
+#endif
+
 	if (IsExpansionEnabled())
 	{
 		// StretchWriteBlock() overwrites the staging buffer on output, so we need to copy into the expand buffer first.
@@ -591,6 +623,62 @@ __fi static bool IsInRange(const T& val, const T& min, const T& max)
 {
 	return (min <= val && val <= max);
 }
+
+#if defined(PCSX2_PS4)
+bool AudioStream::StretchWorkerStart()
+{
+	if (m_stretch_thread_started || m_stretch_thread_failed)
+		return m_stretch_thread_started;
+	m_stretch_queue = std::make_unique<float[]>(STRETCH_QUEUE_CHUNKS * CHUNK_SIZE * NUM_INPUT_CHANNELS);
+	m_stretch_head.store(0);
+	m_stretch_tail.store(0);
+	m_stretch_quit.store(false);
+	pthread_attr_t attr;
+	int result = pthread_attr_init(&attr);
+	if (result == 0)
+	{
+		pthread_attr_setstacksize(&attr, 256 * 1024);
+		result = pthread_create(&m_stretch_thread, &attr, &AudioStream::StretchWorkerEntry, this);
+		pthread_attr_destroy(&attr);
+	}
+	m_stretch_thread_started = result == 0;
+	m_stretch_thread_failed = result != 0;
+	ProbeLog("PS4 audio: time stretch thread %s (%d)\n", result == 0 ? "started" : "failed, stretching on the EE thread", result);
+	return m_stretch_thread_started;
+}
+
+void AudioStream::StretchWorkerStop()
+{
+	if (!m_stretch_thread_started)
+		return;
+	m_stretch_quit.store(true, std::memory_order_release);
+	m_stretch_work.Post();
+	pthread_join(m_stretch_thread, nullptr);
+	m_stretch_thread_started = false;
+	m_stretch_queue.reset();
+}
+
+void* AudioStream::StretchWorkerEntry(void* context)
+{
+	AudioStream* const stream = static_cast<AudioStream*>(context);
+	Threading::SetNameOfCurrentThread("PS4 AudioStretch");
+	PS4ThreadAffinity::ConfineCurrentThreadToHelperCores("Audio stretch"); // it starts with the EE thread's core
+	for (;;)
+	{
+		stream->m_stretch_work.Wait();
+		if (stream->m_stretch_quit.load(std::memory_order_acquire))
+			return nullptr;
+		std::lock_guard lock(stream->m_stretch_mutex);
+		const u32 tail = stream->m_stretch_tail.load(std::memory_order_relaxed);
+		if (tail == stream->m_stretch_head.load(std::memory_order_acquire))
+			continue; // emptied by EmptyBuffer
+		float block[CHUNK_SIZE * NUM_INPUT_CHANNELS];
+		std::memcpy(block, &stream->m_stretch_queue[(tail % STRETCH_QUEUE_CHUNKS) * CHUNK_SIZE * NUM_INPUT_CHANNELS], sizeof(block));
+		stream->m_stretch_tail.store(tail + 1, std::memory_order_release);
+		stream->StretchWriteBlock(block);
+	}
+}
+#endif
 
 void AudioStream::StretchAllocate()
 {

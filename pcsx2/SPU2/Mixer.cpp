@@ -9,6 +9,13 @@
 
 #include "common/Assertions.h"
 
+#include <cstring>
+#include <smmintrin.h>
+
+// (AI-assisted) PS4SX2 round 9b: the per-voice functions take Irq = "either core has its IRQ enabled", worked out once per
+// output sample (nothing in the voice loop can change IRQEnable). Without an IRQ the address checks and their external calls
+// drop out of all 48 voices. Interpolation uses SSE4.1. Output and voice state are bit-identical to the upstream mixer.
+
 // LOOP/END sets the ENDX bit and sets NAX to LSA, and the voice is muted if LOOP is not set
 // LOOP seems to only have any effect on the block with LOOP/END set, where it prevents muting the voice
 // (the documented requirement that every block in a loop has the LOOP bit set is nonsense according to tests)
@@ -71,6 +78,7 @@ static void __forceinline XA_decode_block(s16* buffer, const s16* block, s32& pr
 	}
 }
 
+template <bool Irq>
 static void __forceinline IncrementNextA(V_Core& thiscore, uint voiceidx)
 {
 	V_Voice& vc(thiscore.Voices[voiceidx]);
@@ -78,7 +86,7 @@ static void __forceinline IncrementNextA(V_Core& thiscore, uint voiceidx)
 	// Important!  Both cores signal IRQ when an address is read, regardless of
 	// which core actually reads the address.
 
-	for (int i = 0; i < 2; i++)
+	for (int i = 0; Irq && i < 2; i++)
 	{
 		if (Cores[i].IRQEnable && (vc.NextA == Cores[i].IRQA))
 		{
@@ -171,11 +179,12 @@ static __forceinline StereoOut32 ApplyVolume(const StereoOut32& data, const V_Vo
 		ApplyVolume(data.Right, volume.Right.Value));
 }
 
+template <bool Irq>
 static __forceinline void UpdateBlockHeader(V_Core& thiscore, uint voiceidx)
 {
 	V_Voice& vc(thiscore.Voices[voiceidx]);
 
-	for (int i = 0; i < 2; i++)
+	for (int i = 0; Irq && i < 2; i++)
 		if (Cores[i].IRQEnable && Cores[i].IRQA == (vc.NextA & 0xFFFF8))
 			SetIrqCall(i);
 
@@ -188,13 +197,14 @@ static __forceinline void UpdateBlockHeader(V_Core& thiscore, uint voiceidx)
 	}
 }
 
+template <bool Irq>
 static __forceinline void DecodeSamples(uint coreidx, uint voiceidx)
 {
 	V_Core& thiscore(Cores[coreidx]);
 	V_Voice& vc(thiscore.Voices[voiceidx]);
 
 	// Update the block header on every audio frame
-	UpdateBlockHeader(thiscore, voiceidx);
+	UpdateBlockHeader<Irq>(thiscore, voiceidx);
 
 	// When a voice is started at 0 pitch, NAX quickly advances to SSA + 5
 	// So that would mean the decode buffer holds around 12 samples
@@ -210,7 +220,7 @@ static __forceinline void DecodeSamples(uint coreidx, uint voiceidx)
 
 	vc.DecPosWrite += 4;
 
-	IncrementNextA(thiscore, voiceidx);
+	IncrementNextA<Irq>(thiscore, voiceidx);
 	if ((vc.NextA & 7) == 0)
 	{
 		if (vc.LoopFlags & XAFLAG_LOOP_END)
@@ -229,7 +239,7 @@ static __forceinline void DecodeSamples(uint coreidx, uint voiceidx)
 			}
 		}
 
-		IncrementNextA(thiscore, voiceidx);
+		IncrementNextA<Irq>(thiscore, voiceidx);
 		vc.SBuffer = nullptr;
 	}
 }
@@ -289,6 +299,17 @@ static __forceinline s32 GetVoiceValues(V_Core& thiscore, uint voiceidx)
 	V_Voice& vc(thiscore.Voices[voiceidx]);
 
 	int phase = (vc.SP & 0x0ff0) >> 4;
+	const u32 first = vc.DecPosRead % 32;
+	if (first <= 28) [[likely]]
+	{
+		// The fifo holds 16-bit values in 32-bit lanes; with the coefficient's upper half zero, pmaddwd is the exact product.
+		const __m128i coef = _mm_cvtepu16_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(interpTable[phase].data())));
+		const __m128i data = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&vc.DecodeFifo[first]));
+		__m128i sum = _mm_srai_epi32(_mm_madd_epi16(data, coef), 15);
+		sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0x4e));
+		sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0xb1));
+		return _mm_cvtsi128_si32(sum);
+	}
 	s32 out = 0;
 	out += (interpTable[phase][0] * vc.DecodeFifo[(vc.DecPosRead + 0) % 32]) >> 15;
 	out += (interpTable[phase][1] * vc.DecodeFifo[(vc.DecPosRead + 1) % 32]) >> 15;
@@ -368,6 +389,7 @@ static __forceinline void spu2M_WriteFast(u32 addr, s16 value)
 }
 
 
+template <bool Irq>
 static __forceinline StereoOut32 MixVoice(uint coreidx, uint voiceidx)
 {
 	V_Core& thiscore(Cores[coreidx]);
@@ -377,9 +399,10 @@ static __forceinline StereoOut32 MixVoice(uint coreidx, uint voiceidx)
 	// methods when needed by checking the flag outside the method here...
 	// (Note: Ys 6 : Ark of Nephistm uses these effects)
 
-	vc.Volume.Update();
+	if ((vc.Volume.Left.Reg_VOL | vc.Volume.Right.Reg_VOL) & 0x8000) [[unlikely]] // a slide is enabled
+		vc.Volume.Update();
 
-	DecodeSamples(coreidx, voiceidx);
+	DecodeSamples<Irq>(coreidx, voiceidx);
 
 	StereoOut32 voiceOut(0, 0);
 	s32 Value = 0;
@@ -420,13 +443,18 @@ static __forceinline StereoOut32 MixVoice(uint coreidx, uint voiceidx)
 	return voiceOut;
 }
 
+template <bool Irq>
 static __forceinline void MixCoreVoices(VoiceMixSet& dest, const uint coreidx)
 {
 	V_Core& thiscore(Cores[coreidx]);
 
 	for (uint voiceidx = 0; voiceidx < V_Core::NumVoices; ++voiceidx)
 	{
-		StereoOut32 VVal(MixVoice(coreidx, voiceidx));
+		// A stopped voice only advances its state and adds silence.
+		const bool silent = thiscore.Voices[voiceidx].ADSR.Phase == V_ADSR::PHASE_STOPPED;
+		StereoOut32 VVal(MixVoice<Irq>(coreidx, voiceidx));
+		if (silent)
+			continue;
 
 		// Note: Results from MixVoice are ranged at 16 bits.
 
@@ -519,7 +547,182 @@ static __forceinline StereoOut32 MixCore(const uint coreidx, const VoiceMixSet& 
 	return TD + ApplyVolume(RV, thiscore.FxVol);
 }
 
+// (AI-assisted) The part of a sample after the voices: input, both cores, reverb, output.
+static __forceinline void MixSample(const VoiceMixSet* premixed);
+
 void spu2Mix()
+{
+	MixSample(nullptr);
+}
+
+// (AI-assisted) PS4SX2: mixes one voice for a whole block of samples (count <= SPU2_MAX_BATCH), so its state stays in the
+// cache and its branches become predictable. Only used without SPU2 IRQs (see spu2MixBatch). `modulator` holds the previous
+// voice's OutX per sample, `noise` the core's noise per sample; `out_x` receives this voice's OutX for the next one.
+static void MixVoiceBlock(const uint coreidx, const uint voiceidx, const u32 count, const s32* modulator, const s32* noise,
+	s32* out_x, __m128i* mix)
+{
+	V_Core& thiscore(Cores[coreidx]);
+	V_Voice& vc(thiscore.Voices[voiceidx]);
+	const bool slides = ((vc.Volume.Left.Reg_VOL | vc.Volume.Right.Reg_VOL) & 0x8000) != 0;
+	const bool modulated = vc.Modulated && voiceidx != 0;
+	const s32 fixed_pitch = std::min<s32>(vc.Pitch, 0x3FFF);
+	const __m128i gate = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&thiscore.VoiceGates[voiceidx]));
+	s16* const capture = voiceidx == 1 ? GetMemPtr(coreidx == 0 ? 0x400 : 0xc00) :
+	                     voiceidx == 3 ? GetMemPtr(coreidx == 0 ? 0x600 : 0xe00) :
+	                                     nullptr;
+
+	for (u32 n = 0; n < count; n++)
+	{
+		if (slides) [[unlikely]]
+			vc.Volume.Update();
+
+		DecodeSamples<false>(coreidx, voiceidx);
+
+		s32 value = 0;
+		if (vc.ADSR.Phase > V_ADSR::PHASE_STOPPED)
+		{
+			value = vc.Noise ? noise[n] : GetVoiceValues(thiscore, voiceidx);
+			CalculateADSR(thiscore, voiceidx);
+			value = ApplyVolume(value, vc.ADSR.Value);
+			vc.OutX = value;
+			const __m128i volume = _mm_set_epi32(vc.Volume.Right.Value, vc.Volume.Left.Value, vc.Volume.Right.Value, vc.Volume.Left.Value);
+			const __m128i scaled = _mm_srai_epi32(_mm_mullo_epi32(volume, _mm_set1_epi32(value)), 15);
+			mix[n] = _mm_add_epi32(mix[n], _mm_and_si128(scaled, gate));
+		}
+		out_x[n] = vc.OutX;
+
+		s32 pitch = fixed_pitch;
+		if (modulated) [[unlikely]]
+			pitch = std::min(std::clamp((vc.Pitch * (32768 + modulator[n])) >> 15, 0, 0x3fff), 0x3FFF);
+		vc.SP += pitch;
+		ConsumeSamples(thiscore, voiceidx);
+
+		if (capture)
+			capture[(OutPos + n) & 0x1ff] = static_cast<s16>(value);
+	}
+}
+
+// (AI-assisted) A stopped voice still walks through its blocks (NAX, ENDX and the loop registers stay right); it makes no
+// sound and decodes nothing, so this is integer work on a few locals.
+static void SkipStoppedVoice(const uint coreidx, const uint voiceidx, const u32 count)
+{
+	V_Core& thiscore(Cores[coreidx]);
+	V_Voice& vc(thiscore.Voices[voiceidx]);
+	const s32 pitch = std::min<s32>(vc.Pitch, 0x3FFF);
+	u32 next = vc.NextA, write = vc.DecPosWrite, read = vc.DecPosRead;
+	s32 sp = vc.SP;
+	bool new_block = true;
+	for (u32 n = 0; n < count; n++)
+	{
+		if (new_block)
+		{
+			vc.LoopFlags = *GetMemPtr(next & 0xFFFF8) >> 8;
+			if ((vc.LoopFlags & XAFLAG_LOOP_START) && !vc.LoopMode)
+				vc.LoopStartA = next & 0xFFFF8;
+			new_block = false;
+		}
+		if (static_cast<int>(write - read) <= 12)
+		{
+			write += 4;
+			next = (next + 1) & 0xFFFFF;
+			if ((next & 7) == 0)
+			{
+				if (vc.LoopFlags & XAFLAG_LOOP_END)
+				{
+					thiscore.Regs.ENDX |= (1 << voiceidx);
+					next = vc.LoopStartA;
+					if (!(vc.LoopFlags & XAFLAG_LOOP))
+						vc.Stop();
+				}
+				next = (next + 1) & 0xFFFFF;
+				vc.SBuffer = nullptr;
+				new_block = true;
+			}
+		}
+		sp += pitch;
+		read += sp >> 12;
+		sp &= 0xfff;
+	}
+	vc.NextA = next;
+	vc.DecPosWrite = write;
+	vc.DecPosRead = read;
+	vc.SP = sp;
+}
+
+// (AI-assisted) Mixes `count` samples (1..SPU2_MAX_BATCH) voice by voice, then runs the rest sample by sample as before.
+void spu2MixBatch(u32 count)
+{
+	bool one_by_one = count <= 1 || Cores[0].IRQEnable || Cores[1].IRQEnable;
+	// Voices that play from the SPU2's own capture/output areas need each sample's writes first.
+	for (uint c = 0; c < 2 && !one_by_one; c++)
+		for (const V_Voice& vc : Cores[c].Voices)
+			one_by_one |= vc.NextA < SPU2_DYN_MEMLINE || vc.LoopStartA < SPU2_DYN_MEMLINE;
+	if (one_by_one)
+	{
+		for (u32 n = 0; n < count; n++)
+		{
+			Cycles++;
+			MixSample(nullptr);
+		}
+		return;
+	}
+
+	alignas(16) __m128i mix[2][SPU2_MAX_BATCH];
+	std::memset(mix, 0, sizeof(mix[0][0]) * SPU2_MAX_BATCH * 2);
+	for (uint c = 0; c < 2; c++)
+	{
+		V_Core& core = Cores[c];
+		s32 noise[SPU2_MAX_BATCH];
+		s32 out_x[2][SPU2_MAX_BATCH];
+		bool any_noise = false;
+		for (const V_Voice& vc : core.Voices)
+			any_noise |= vc.Noise && vc.ADSR.Phase > V_ADSR::PHASE_STOPPED;
+		if (any_noise)
+		{
+			// MixCore advances the noise after each sample's voices; run it ahead on a copy.
+			const auto count_before = core.NoiseCnt;
+			const auto out_before = core.NoiseOut;
+			for (u32 n = 0; n < count; n++)
+			{
+				noise[n] = GetNoiseValues(core);
+				UpdateNoise(core);
+			}
+			core.NoiseCnt = count_before;
+			core.NoiseOut = out_before;
+		}
+		for (uint v = 0; v < V_Core::NumVoices; v++)
+		{
+			V_Voice& vc = core.Voices[v];
+			s32* const own = out_x[v & 1];
+			const bool plain = vc.ADSR.Phase == V_ADSR::PHASE_STOPPED && (!vc.Modulated || v == 0) &&
+			                   ((vc.Volume.Left.Reg_VOL | vc.Volume.Right.Reg_VOL) & 0x8000) == 0 && v != 1 && v != 3;
+			if (plain)
+			{
+				SkipStoppedVoice(c, v, count);
+				if (v + 1 < V_Core::NumVoices && core.Voices[v + 1].Modulated)
+					std::fill_n(own, count, vc.OutX);
+			}
+			else
+			{
+				MixVoiceBlock(c, v, count, out_x[(v & 1) ^ 1], noise, own, mix[c]);
+			}
+		}
+	}
+
+	for (u32 n = 0; n < count; n++)
+	{
+		alignas(16) s32 dry_wet[2][4];
+		_mm_store_si128(reinterpret_cast<__m128i*>(dry_wet[0]), mix[0][n]);
+		_mm_store_si128(reinterpret_cast<__m128i*>(dry_wet[1]), mix[1][n]);
+		const VoiceMixSet voices[2] = {
+			{StereoOut32(dry_wet[0][0], dry_wet[0][1]), StereoOut32(dry_wet[0][2], dry_wet[0][3])},
+			{StereoOut32(dry_wet[1][0], dry_wet[1][1]), StereoOut32(dry_wet[1][2], dry_wet[1][3])}};
+		Cycles++;
+		MixSample(voices);
+	}
+}
+
+static __forceinline void MixSample(const VoiceMixSet* premixed)
 {
 	// Note: Playmode 4 is SPDIF, which overrides other inputs.
 	StereoOut32 InputData[2] =
@@ -541,8 +744,21 @@ void spu2Mix()
 	// Todo: Replace me with memzero initializer!
 	VoiceMixSet VoiceData[2] = {{StereoOut32(), StereoOut32()}, {StereoOut32(), StereoOut32()}}; // mixed voice data for each core.
 
-	MixCoreVoices(VoiceData[0], 0);
-	MixCoreVoices(VoiceData[1], 1);
+	if (premixed)
+	{
+		VoiceData[0] = premixed[0];
+		VoiceData[1] = premixed[1];
+	}
+	else if (Cores[0].IRQEnable || Cores[1].IRQEnable)
+	{
+		MixCoreVoices<true>(VoiceData[0], 0);
+		MixCoreVoices<true>(VoiceData[1], 1);
+	}
+	else
+	{
+		MixCoreVoices<false>(VoiceData[0], 0);
+		MixCoreVoices<false>(VoiceData[1], 1);
+	}
 
 	StereoOut32 Ext(MixCore(0, VoiceData[0], InputData[0], StereoOut32::Empty));
 

@@ -73,6 +73,19 @@ StereoOut32 V_Core::DoReverb(StereoOut32 Input)
 
 	// Calculate the read/write addresses we'll be needing for this session of reverb.
 
+	// (AI-assisted) PS4SX2: one division for all 14 addresses. Same result as V_Core::RevbGetIndexer, which stays the
+	// fallback for an offset outside the buffer or a sum that wraps at 32 bits.
+	const u32 revb_start = EffectsStartA & 0x3f'ffff;
+	const u32 revb_size = ((EffectsEndA & 0x3f'ffff) | 0xffff) - revb_start + 1;
+	const u32 revb_pos = Cycles >> 1;
+	const u32 revb_base = revb_pos % revb_size;
+	const auto RevbGetIndexer = [&](u32 offset) -> u32 {
+		if (offset >= revb_size || revb_pos + offset < revb_pos) [[unlikely]]
+			return this->RevbGetIndexer(offset);
+		const u32 x = revb_base + offset;
+		return ((x >= revb_size ? x - revb_size : x) + revb_start) & 0xf'ffff;
+	};
+
 	const u32 same_src = RevbGetIndexer(R ? Revb.SAME_R_SRC : Revb.SAME_L_SRC);
 	const u32 same_dst = RevbGetIndexer(R ? Revb.SAME_R_DST : Revb.SAME_L_DST);
 	const u32 same_prv = RevbGetIndexer(R ? Revb.SAME_R_DST - 1 : Revb.SAME_L_DST - 1);

@@ -3,6 +3,11 @@
 
 #pragma once
 
+#if defined(PCSX2_PS4)
+#include "common/Threading.h"
+#include <mutex>
+#include <pthread.h>
+#endif
 #include "Host/AudioStreamTypes.h"
 
 #include <array>
@@ -157,6 +162,22 @@ private:
 	void StretchAllocate();
 	void StretchDestroy();
 	void StretchWriteBlock(const float* block);
+
+#if defined(PCSX2_PS4)
+	// (AI-assisted) Time stretching on its own thread (helper cores), away from the EE thread that mixes the samples.
+	// Single producer (WriteChunk), single consumer. m_stretch_mutex covers SoundTouch and the tempo state.
+	static constexpr u32 STRETCH_QUEUE_CHUNKS = 256; // 341 ms
+	bool StretchWorkerStart();
+	void StretchWorkerStop();
+	static void* StretchWorkerEntry(void* context);
+	std::unique_ptr<float[]> m_stretch_queue;
+	std::atomic<u32> m_stretch_head{0}, m_stretch_tail{0};
+	std::atomic<bool> m_stretch_quit{false};
+	std::mutex m_stretch_mutex;
+	Threading::KernelSemaphore m_stretch_work;
+	pthread_t m_stretch_thread{};
+	bool m_stretch_thread_started = false, m_stretch_thread_failed = false;
+#endif
 	void StretchUnderrun();
 	void StretchOverrun();
 

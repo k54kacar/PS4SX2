@@ -79,6 +79,12 @@ void SPU2readDMA7Mem(u16* pMem, u32 size);
 void SPU2writeDMA7Mem(u16* pMem, u32 size);
 
 extern u64 lClocks;
+// (AI-assisted) PS4SX2 "Fast audio" (Settings > EXPERIMENTAL): the timer event may let this many samples collect before it
+// mixes them as one block. 1 while an SPU2 IRQ or transfer needs exact timing. Every register access and DMA start still
+// brings the mixer up to date first (TimeUpdate), so the game never sees an old state.
+extern bool g_ps4_spu2_fast; // set before the VM starts
+extern u32 SPU2BatchTicks();
+extern void SPU2BatchReschedule(); // after a write or DMA start: do not sleep past the next sample if exact timing is needed
 
 extern void CounterUpdate(u32 DMAICounter);
 extern void TimeUpdate(u64 cClocks);

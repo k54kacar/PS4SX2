@@ -69,6 +69,10 @@ extern s16 spu2M_Read(u32 addr);
 extern void spu2M_Write(u32 addr, s16 value);
 extern void spu2M_Write(u32 addr, u16 value);
 MULTI_ISA_DEF(void spu2Mix();)
+// (AI-assisted) PS4SX2: mixes up to SPU2_MAX_BATCH samples at once (advances Cycles itself).
+static constexpr u32 SPU2_MAX_BATCH = 32;
+extern void (*spu2MixBatch)(u32 count);
+MULTI_ISA_DEF(void spu2MixBatch(u32 count);)
 extern void spu2Output(StereoOut32 out);
 
 static __forceinline s16 SignExtend16(u16 v)

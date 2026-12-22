@@ -41,6 +41,8 @@ s32 (*ReverbDownsample)(V_Core& core, bool right);
 
 // Function pointer for multi-isa mixer 
 void (*spu2Mix)();
+void (*spu2MixBatch)(u32 count);
+bool g_ps4_spu2_fast = true;
 
 static bool psxmode = false;
 
@@ -362,6 +364,29 @@ __forceinline void TimeUpdate(u64 cClocks)
 	//Update Mixing Progress
 	while (dClocks >= TickInterval)
 	{
+		// (AI-assisted) Key on/off only change through register writes, which come through here first: one check per block.
+		const u32 ticks = g_ps4_spu2_fast ? std::min<u32>(dClocks / TickInterval, SPU2_MAX_BATCH) : 1;
+		if (ticks > 1)
+		{
+			for (int c = 0; c < 2; c++)
+			{
+				if (Cores[c].KeyOff)
+				{
+					StopVoices(c, Cores[c].KeyOff);
+					Cores[c].KeyOff = 0;
+				}
+				if (Cores[c].KeyOn)
+				{
+					StartVoices(c, Cores[c].KeyOn);
+					Cores[c].KeyOn = 0;
+				}
+			}
+			dClocks -= ticks * TickInterval;
+			lClocks += ticks * TickInterval;
+			spu2MixBatch(ticks);
+			continue;
+		}
+
 		dClocks -= TickInterval;
 		lClocks += TickInterval;
 		Cycles++;
@@ -386,6 +411,28 @@ __forceinline void TimeUpdate(u64 cClocks)
 
 	CheckDMAProgress(0);
 	CheckDMAProgress(1);
+}
+
+u32 SPU2BatchTicks()
+{
+	if (!g_ps4_spu2_fast || PlayMode != 0 || Cores[0].IRQEnable || Cores[1].IRQEnable)
+		return 1;
+	u32 ticks = SPU2_MAX_BATCH;
+	for (const V_Core& core : Cores)
+	{
+		if (core.DMAICounter > 0 || core.InputDataTransferred)
+			return 1;
+		// AutoDMA (streamed music) refills when OutPos reaches a multiple of 0x80: mix up to and including that sample.
+		if (core.InputDataLeft || core.AutoDMACtrl)
+			ticks = std::min<u32>(ticks, ((0x80 - (OutPos & 0x7f)) & 0x7f) + 1);
+	}
+	return std::max<u32>(ticks, 1);
+}
+
+void SPU2BatchReschedule()
+{
+	if (g_ps4_spu2_fast && SPU2BatchTicks() == 1)
+		CounterUpdate(TickInterval);
 }
 
 __forceinline void UpdateSpdifMode()
