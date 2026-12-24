@@ -11,6 +11,7 @@
 #include "CoverDownload.h"
 #include "DiscCopyPS4.h"
 #include "ReleaseCheck.h"
+#include "RemoteControlPS4.h"
 #include "SaveStateSlotsPS4.h"
 #include "SettingsPS4.h"
 #include "SmbPS4.h"
@@ -53,6 +54,7 @@
 #include <vector>
 
 extern void ProbeLog(const char* format, ...);
+extern void ServiceRemoteScreenshot(); // main.cpp (AI-assisted): remote test link
 
 namespace PS4GameMenu
 {
@@ -1153,7 +1155,8 @@ namespace PS4GameMenu
 		Publish(items, view);
 		size_t selected = 0;
 		OrbisPadData initial{};
-		u32 previous = pad >= 0 && scePadReadState(pad, &initial) == 0 ? initial.buttons : 0;
+		u32 previous = PS4Remote::ReadPad(pad, &initial) == 0 ? initial.buttons : 0;
+		PS4Remote::SetState(PS4Remote::State::Menu);
 		Common::Timer timer;
 		double next_repeat = 0.0, next_pad_open = 0.0, held_since = 0.0;
 		u32 held_direction = 0;
@@ -1172,6 +1175,8 @@ namespace PS4GameMenu
 		LibraryView launch_view = LibraryView::Recent; // (AI-assisted) where X was pressed, saved for the return
 		std::string launch_path;
 		bool continue_wanted = false;       // (AI-assisted) themes: Cross goes on from the newest save state
+		bool remote_start = false;          // (AI-assisted) started by the remote test link: remote_item, not items[selected]
+		Item remote_item;
 		std::string remembered[PS4Theme::PageCount]; // (AI-assisted) themes: the chosen game of each page
 		// (AI-assisted) Square on the Disc page copies the DVD to /data/PS4SX2/games; the job owns the
 		// reader meanwhile, and the Disc page keeps showing the disc being copied.
@@ -1516,10 +1521,55 @@ namespace PS4GameMenu
 					pad = scePadOpen(user, 0, 0, nullptr);
 			}
 			OrbisPadData data{};
-			const bool connected = pad >= 0 && scePadReadState(pad, &data) == 0 && data.connected;
+			const bool connected = PS4Remote::ReadPad(pad, &data) == 0 && data.connected;
 			const u32 buttons = connected ? data.buttons : 0;
 			const u32 pressed = buttons & ~previous;
 			previous = buttons;
+			ServiceRemoteScreenshot();
+			if (std::string remote_path; PS4Remote::TakeLaunch(&remote_path))
+			{
+				// (AI-assisted) Remote test link: start this game as Cross would, without adding it to Recent.
+				Item item;
+				const auto known = std::find_if(library.begin(), library.end(), [&](const Item& entry) { return entry.path == remote_path; });
+				if (known != library.end())
+					item = *known;
+				else
+				{
+					item.path = remote_path;
+					item.name = remote_path.substr(remote_path.find_last_of('/') + 1);
+					if (PS4Smb::IsSmbPath(remote_path))
+					{
+						const PS4Smb::Game game = PS4Smb::GameFromPath(remote_path);
+						item.name = game.title;
+						item.serial = game.serial;
+						item.platform = GamePlatform::PS2;
+						item.network = true;
+					}
+				}
+				InputIsoFile image;
+				Error image_error;
+				if (PS4Settings::IsOpen() || disc_copy.Active())
+					PS4Remote::Reply("error launch: %s", PS4Settings::IsOpen() ? "the settings page is open" : "a disc is being copied");
+				else if (!image.Open(remote_path, &image_error))
+					PS4Remote::Reply("error launch: %s", image_error.GetDescription().c_str());
+				else
+				{
+					image.Close();
+					if (!PS4Smb::IsSmbPath(remote_path) && item.serial.empty())
+						ReadImageInfo(item);
+					path = launch_path = remote_path;
+					launch_view = view;
+					platform = item.platform;
+					s_selected_serial = item.serial;
+					continue_wanted = false;
+					start = remote_start = true;
+					ProbeLog("Game menu: selected %s (remote, serial=%s)\n", path.c_str(), item.serial.c_str());
+					PS4Remote::SetState(PS4Remote::State::Loading);
+					PS4Remote::Reply("ok launch %s", item.serial.empty() ? "?" : item.serial.c_str());
+					remote_item = std::move(item);
+					break;
+				}
+			}
 			if (themed && PS4Settings::IsOpen())
 			{
 				// (AI-assisted) A settings page in a theme. Crossbar's own page has two levels: the row of
@@ -2075,7 +2125,7 @@ namespace PS4GameMenu
 						ProbeLog("Game menu: could not save recent list\n");
 					Present(selected, "Starting...", connected, false, false, false);
 					// Consume the confirmation before handing the controller to the game.
-					while (scePadReadState(pad, &data) == 0 && data.connected && (data.buttons & (ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_TRIANGLE)))
+					while (PS4Remote::ReadPad(pad, &data) == 0 && data.connected && (data.buttons & (ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_TRIANGLE)))
 						Threading::Sleep(16);
 					start = true;
 					ProbeLog("Game menu: selected %s\n", path.c_str());
@@ -2091,8 +2141,9 @@ namespace PS4GameMenu
 		if (start)
 		{
 			// (AI-assisted) For the loading screen, the pause menu and "last played".
-			const Item& started = items[std::min(selected, items.size() - 1)];
-			SaveLastPlayed(started);
+			const Item& started = remote_start ? remote_item : items[std::min(selected, items.size() - 1)];
+			if (!remote_start)
+				SaveLastPlayed(started);
 			s_launched = ToThemeGame(started);
 			if (continue_wanted && platform != GamePlatform::PS1 && !s_launched.saves.empty())
 			{
@@ -2118,6 +2169,7 @@ namespace PS4GameMenu
 			}
 			s_disc_copy_active.store(false, std::memory_order_relaxed);
 		}
+		PS4Remote::SetState(start ? PS4Remote::State::Loading : PS4Remote::State::Closing);
 		// Never destroy a live probe or leave a detached thread using menu state.
 		disc_cover.Cancel();
 		while (disc_cover.Active() && !disc_cover.Collect())
@@ -2134,7 +2186,7 @@ namespace PS4GameMenu
 		if (start && path == PS4Disc::DevicePath)
 		{
 			OrbisPadData released{};
-			while (scePadReadState(pad, &released) == 0 && released.connected && (released.buttons & ORBIS_PAD_BUTTON_CROSS))
+			while (PS4Remote::ReadPad(pad, &released) == 0 && released.connected && (released.buttons & ORBIS_PAD_BUTTON_CROSS))
 				Threading::Sleep(16);
 		}
 		MTGS::RunOnGSThread([start, game = s_launched]() {

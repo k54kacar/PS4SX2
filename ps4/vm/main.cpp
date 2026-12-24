@@ -33,6 +33,8 @@
 #include "ps4/core/ProbeLoggerPS4.h"
 #include "ps4/core/TelemetryPS4.h"
 #include "PlayTunedPS4.h"
+#include "RemoteControlPS4.h"
+#include "Counters.h"
 #include "InGameMenuState.h"
 #include "SaveStateSlotsPS4.h"
 #include "fmt/format.h"
@@ -396,6 +398,70 @@ static void ContinueFromState()
 	VMManager::SetPaused(false);
 }
 
+// (AI-assisted) Remote test link: the picture on the TV for the PC. Queued on the GS thread, so the caller goes on.
+void ServiceRemoteScreenshot()
+{
+	if (!PS4Remote::TakeShotRequest())
+		return;
+	MTGS::RunOnGSThread([]() {
+		std::vector<u32> pixels;
+		u32 width = 0, height = 0;
+		if (!g_gs_device || g_gs_device->GetRenderAPI() != RenderAPI::Vulkan ||
+			!static_cast<GSDeviceVK*>(g_gs_device.get())->PS4CopyDisplay(&pixels, &width, &height))
+			pixels.clear();
+		PS4Remote::DeliverShot(std::move(pixels), width, height);
+	});
+}
+
+// (AI-assisted) Remote test link: load a slot or go back to the main menu. Both happen in RunVM's paused loop, as
+// from the emulator menu, so a running game is paused first. True when VMHostPoll has nothing more to do.
+static bool s_remote_paused = false;
+static bool HandleRemoteAction(VMState vm_state)
+{
+	if (s_continue_slot != 0)
+		return false; // "Continue from save state" uses the same pause; the action waits for it
+	const PS4Remote::Action action = PS4Remote::PendingAction();
+	if (action.kind == PS4Remote::Action::Kind::None)
+	{
+		if (!s_remote_paused)
+			return false;
+		// The link dropped between the pause and the action.
+		s_remote_paused = false;
+		if (s_in_paused_loop && !s_game_menu_open)
+			VMManager::SetPaused(false);
+		return true;
+	}
+	if (vm_state == VMState::Running)
+	{
+		s_remote_paused = true;
+		VMManager::SetPaused(true);
+		return true;
+	}
+	if (!s_in_paused_loop)
+		return true;
+	s_remote_paused = false;
+	PS4Remote::FinishAction();
+	if (PS4Settings::IsOpen())
+		PS4Settings::Close();
+	s_game_menu_open = false;
+	PS4GameMenu::SetInGameMenu(false, 0);
+	if (action.kind == PS4Remote::Action::Kind::MainMenu)
+	{
+		s_return_to_main_menu.store(true, std::memory_order_release);
+		ProbeLog("VM stop request: return to main menu (remote)\n");
+		PS4Remote::Reply("ok menu");
+		VMManager::SetState(VMState::Stopping);
+		return true;
+	}
+	s_save_slot = s_load_slot = action.slot;
+	if (LoadStateFromCurrentSlot())
+		PS4Remote::Reply("ok load %u", action.slot);
+	else
+		PS4Remote::Reply("error load: %s", s_state_status.c_str());
+	VMManager::SetPaused(false);
+	return true;
+}
+
 static void ApplyPerformanceOverlay()
 {
 	const bool visible = s_game_show_performance_overlay;
@@ -532,8 +598,13 @@ void VMHostPoll()
 			elapsed, cpuRegs.pc, psxRegs.pc, MTGS::GetCurrentVsyncQueueSize());
 		PS4ProbeLogger::LogStatus();
 	}
+	PS4Remote::SetState(vm_state == VMState::Paused ? PS4Remote::State::Paused : PS4Remote::State::Game);
+	PS4Remote::SetGameStarted(VMManager::Internal::HasBootedELF());
+	ServiceRemoteScreenshot();
+	if (HandleRemoteAction(vm_state))
+		return;
 	OrbisPadData buttons{};
-	const bool pad_read = s_pad >= 0 && scePadReadState(s_pad, &buttons) == 0 && buttons.connected;
+	const bool pad_read = PS4Remote::ReadPad(s_pad, &buttons, g_FrameCount, vm_state == VMState::Running) == 0 && buttons.connected;
 	if (!pad_read)
 		buttons = {};
 	const u32 raw = buttons.buttons;
@@ -1299,6 +1370,7 @@ static void* RunVM(void*)
 		ProbeLog("PS1 compatibility profile: full BIOS boot; exact SMC checks; byte-copy fusion and VTLB register caches OFF; WaitLoop=upstream; IntcStat/fastCDVD/MTVU OFF; EE rate=0 skip=0\n");
 	}
 	boot.filename = s_selected_game;
+	PS4Remote::SetGame(boot.filename);
 	ProbeLog("Session archive: platform marker saved=%d platform=%s\n",
 		PS4SessionLogs::MarkGame(platform) ? 1 : 0,
 		platform == GamePlatform::PS1 ? "PS1" : platform == GamePlatform::PS2 ? "PS2" : "Other");
@@ -1422,6 +1494,7 @@ static void* RunVM(void*)
 		PS4EEHotspots::Reset(false);
 		PS4EEHotspots::ResetBlockSampling(false);
 		PS4EEEventProfile::s_sampling.gap_pending = false;
+		PS4Remote::SetState(PS4Remote::State::Closing);
 		ProbeLog("STAGE: VMManager::Shutdown\n");
 		PS4Telemetry::Stage("vm-shutdown");
 		VMManager::Shutdown(false);
@@ -1475,6 +1548,8 @@ int main()
 	const int log_thread_result = PS4ProbeLogger::Start(s_log, synchronous_log, kernel_log);
 	// Live telemetry to PC debug server (reads /data/PS4SX2/telemetry.conf). Needs proper testing.
 	const bool telemetry_started = PS4Telemetry::Start();
+	// (AI-assisted) Remote test link; off without /data/PS4SX2/remote.conf.
+	PS4Remote::Start();
 	// Record entry before module loading, so a stalled re-launch still has a startup marker.
 	ProbeLog("PS4SX2 Emu 1.00 CHD (AI-assisted) BUILD: PS4SX2-EMU-1.00-CHD-SMC-TELEMETRY\n");
 	ProbeLog("Telemetry: start=%d\n", telemetry_started ? 1 : 0);
@@ -1578,6 +1653,7 @@ int main()
 	Log::SetHostOutputLevel(LOGLEVEL_NONE, nullptr);
 	PS4Telemetry::Stage(relaunch_main_menu ? "exit-relaunch" : "exit");
 	PS4PlayTuned::Stop();
+	PS4Remote::Stop();
 	PS4Telemetry::Stop();
 	PS4ProbeLogger::Stop();
 	if (s_log >= 0)
