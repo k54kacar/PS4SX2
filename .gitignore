@@ -17,6 +17,8 @@ ps4/deps/src/
 /MD/
 /tools/ps4-live-monitor/config.json
 /tools/ps4-live-monitor/logs/
+/tools/ps4-remote/remote.conf
+/tools/ps4-remote/captures/
 **/__pycache__/
 *.pyc
 /ci-output/

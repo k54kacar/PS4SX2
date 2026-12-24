@@ -601,6 +601,9 @@ public:
 	// timeout_ns: 0 polls, UINT64_MAX blocks. Returns true when no flip remains deferred.
 	bool PS4CompleteDeferredFlip(u64 timeout_ns);
 	bool PS4HasDeferredFlip() const { return m_ps4_flip_deferred; }
+	// (AI-assisted) GS thread, not while presenting: copies the last frame made for the TV (1920x1080 RGBA, with the
+	// menus and overlays). Waits for the GPU, so only for screenshots.
+	bool PS4CopyDisplay(std::vector<u32>* pixels, u32* width, u32* height);
 #endif
 
 	bool SetGPUTimingEnabled(bool enabled) override;

@@ -65,6 +65,9 @@ public:
 	{
 		return &m_semaphores[m_current_semaphore].available_semaphore;
 	}
+#if defined(PCSX2_PS4)
+	__fi const PS4Port::VulkanVideoOut* GetVideoOut() const { return m_video_out.get(); }
+#endif
 	__fi bool IsVideoOut() const
 	{
 #if defined(PCSX2_PS4)

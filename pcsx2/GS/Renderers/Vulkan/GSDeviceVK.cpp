@@ -2584,6 +2584,25 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 }
 
 #if defined(PCSX2_PS4)
+bool GSDeviceVK::PS4CopyDisplay(std::vector<u32>* pixels, u32* width, u32* height)
+{
+	const PS4Port::VulkanVideoOut* const video_out = m_swap_chain ? m_swap_chain->GetVideoOut() : nullptr;
+	if (!video_out || m_is_presenting || m_last_submit_failed)
+		return false;
+	// The images are linear and mapped. The index only moves on in BeginPresent, on this thread.
+	const u32* const source = video_out->GetPixels(video_out->GetCurrentIndex());
+	const size_t pitch = video_out->GetPixelPitch();
+	if (!source || pitch < PS4Port::VulkanVideoOut::Width)
+		return false;
+	WaitForGPUIdle();
+	*width = PS4Port::VulkanVideoOut::Width;
+	*height = PS4Port::VulkanVideoOut::Height;
+	pixels->resize(static_cast<size_t>(*width) * *height);
+	for (size_t y = 0; y < *height; y++)
+		std::memcpy(pixels->data() + y * *width, source + y * pitch, *width * sizeof(u32));
+	return true;
+}
+
 bool GSDeviceVK::PS4CompleteDeferredFlip(u64 timeout_ns)
 {
 	// (AI-assisted) Verbose flip diagnostics for hang detection. Needs proper testing.
