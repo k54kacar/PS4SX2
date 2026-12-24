@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstring>
 #include <map>
+#include <vector>
 
 #include "common/Assertions.h"
 
@@ -34,89 +36,169 @@ struct BASEBLOCKEX
 #endif
 };
 
+// (AI-assisted) All blocks, sorted by startpc, with the same numbering as upstream's one flat array
+// (`array[i]` is the i-th block). Upstream moved half of that array for every new block; with the 40,000
+// to 70,000 blocks of a large game that is 0.5 to 0.8 MB each, and a new area adds thousands of blocks
+// within a second. Here the blocks live in small groups, so a new block moves at most one group.
+//
+// Like upstream: a pointer to a block is valid until the next insert or erase, and erase never
+// allocates or frees (it can run inside the page fault handler).
 class BaseBlockArray
 {
-	s32 _Reserved;
-	s32 _Size;
-	BASEBLOCKEX* blocks;
+	static constexpr s32 GroupSize = 256;
 
-	__fi void resize(s32 size)
+	struct Group
 	{
-		pxAssert(size > 0);
-		BASEBLOCKEX* newMem = new BASEBLOCKEX[size];
-		if (blocks)
+		u32 startpc; // of its first block
+		s32 first; // number of its first block
+		s32 count; // never 0
+		BASEBLOCKEX* blocks;
+	};
+
+	std::vector<Group> groups;
+	std::vector<BASEBLOCKEX*> unused; // has room for every group, see allocate()
+	s32 _Size = 0;
+	size_t allocated = 0;
+
+	BASEBLOCKEX* allocate()
+	{
+		if (!unused.empty())
 		{
-			memcpy(newMem, blocks, _Reserved * sizeof(BASEBLOCKEX));
-			delete[] blocks;
+			BASEBLOCKEX* const blocks = unused.back();
+			unused.pop_back();
+			return blocks;
 		}
-		blocks = newMem;
-		pxAssert(blocks != NULL);
+		if (unused.capacity() <= allocated)
+			unused.reserve(allocated * 2 + 64);
+		allocated++;
+		return new BASEBLOCKEX[GroupSize];
 	}
 
-	void reserve(u32 size)
+	// The last group that starts at or before startpc, or the first group.
+	__fi size_t groupOfAddress(u32 startpc) const
 	{
-		resize(size);
-		_Reserved = size;
-	}
-
-public:
-	~BaseBlockArray()
-	{
-		if (blocks)
-			delete[] blocks;
-	}
-
-	BaseBlockArray(s32 size)
-		: _Reserved(0)
-		, _Size(0)
-		, blocks(NULL)
-	{
-		reserve(size);
-	}
-
-	BASEBLOCKEX* insert(u32 startpc, uptr fnptr)
-	{
-		if (_Size + 1 >= _Reserved)
+		size_t imin = 0, imax = groups.size();
+		while (imax - imin > 1)
 		{
-			reserve(_Reserved + 0x2000); // some games requires even more!
+			const size_t imid = (imin + imax) >> 1;
+			if (groups[imid].startpc > startpc)
+				imax = imid;
+			else
+				imin = imid;
 		}
+		return imin;
+	}
 
-		// Insert the the new BASEBLOCKEX by startpc order
-		int imin = 0, imax = _Size, imid;
+	__fi size_t groupOfIndex(s32 idx) const
+	{
+		size_t imin = 0, imax = groups.size();
+		while (imax - imin > 1)
+		{
+			const size_t imid = (imin + imax) >> 1;
+			if (groups[imid].first > idx)
+				imax = imid;
+			else
+				imin = imid;
+		}
+		return imin;
+	}
 
+	// The number of blocks in this group that start at or before startpc.
+	static __fi s32 countUpTo(const Group& group, u32 startpc)
+	{
+		s32 imin = 0, imax = group.count;
 		while (imin < imax)
 		{
-			imid = (imin + imax) >> 1;
-
-			if (blocks[imid].startpc > startpc)
+			const s32 imid = (imin + imax) >> 1;
+			if (group.blocks[imid].startpc > startpc)
 				imax = imid;
 			else
 				imin = imid + 1;
 		}
+		return imin;
+	}
 
-		pxAssert(imin == _Size || blocks[imin].startpc > startpc);
+public:
+	BaseBlockArray() = default;
+	BaseBlockArray(const BaseBlockArray&) = delete;
+	BaseBlockArray& operator=(const BaseBlockArray&) = delete;
 
-		if (imin < _Size)
+	~BaseBlockArray()
+	{
+		clear();
+		for (BASEBLOCKEX* blocks : unused)
+			delete[] blocks;
+	}
+
+	BASEBLOCKEX* insert(u32 startpc, uptr fnptr)
+	{
+		if (groups.empty())
+			groups.push_back({startpc, 0, 0, allocate()});
+
+		size_t at = groupOfAddress(startpc);
+		if (groups[at].count == GroupSize)
 		{
-			// make a hole for a new block.
-			memmove(blocks + imin + 1, blocks + imin, (_Size - imin) * sizeof(BASEBLOCKEX));
+			// Full: its upper half becomes a new group.
+			constexpr s32 half = GroupSize / 2;
+			BASEBLOCKEX* const upper = allocate();
+			memcpy(upper, groups[at].blocks + half, half * sizeof(BASEBLOCKEX));
+			groups[at].count = half;
+			groups.insert(groups.begin() + at + 1, {upper[0].startpc, groups[at].first + half, half, upper});
+			if (upper[0].startpc <= startpc)
+				at++;
 		}
 
-		memset((blocks + imin), 0, sizeof(BASEBLOCKEX));
-		blocks[imin].startpc = startpc;
-		blocks[imin].fnptr = fnptr;
+		Group& group = groups[at];
+		const s32 imin = countUpTo(group, startpc);
+		if (imin < group.count)
+		{
+			// make a hole for a new block.
+			memmove(group.blocks + imin + 1, group.blocks + imin, (group.count - imin) * sizeof(BASEBLOCKEX));
+		}
 
+		BASEBLOCKEX* const block = group.blocks + imin;
+		memset(block, 0, sizeof(BASEBLOCKEX));
+		block->startpc = startpc;
+		block->fnptr = fnptr;
+		group.startpc = group.blocks[0].startpc;
+		group.count++;
+		for (size_t i = at + 1; i < groups.size(); i++)
+			groups[i].first++;
 		_Size++;
-		return &blocks[imin];
+		return block;
 	}
 
 	__fi BASEBLOCKEX& operator[](int idx) const
 	{
-		return *(blocks + idx);
+		const Group& group = groups[groupOfIndex(idx)];
+		return group.blocks[idx - group.first];
+	}
+
+	// The last block that starts at or before startpc. 0 when all blocks start later, -1 without blocks.
+	__fi int lastIndex(u32 startpc) const
+	{
+		if (groups.empty())
+			return -1;
+		const Group& group = groups[groupOfAddress(startpc)];
+		return std::max(group.first + countUpTo(group, startpc) - 1, 0);
+	}
+
+	// Every block in order, without a search for each one.
+	template <typename Function>
+	__fi void forEach(const Function& function) const
+	{
+		for (const Group& group : groups)
+		{
+			for (s32 i = 0; i < group.count; i++)
+				function(group.blocks[i]);
+		}
 	}
 
 	void clear()
 	{
+		for (const Group& group : groups)
+			unused.push_back(group.blocks);
+		groups.clear();
 		_Size = 0;
 	}
 
@@ -125,16 +207,36 @@ public:
 		return _Size;
 	}
 
-	__fi void erase(s32 first, s32 last)
+	// Removes the blocks first up to and without last.
+	void erase(s32 first, s32 last)
 	{
-		int range = last - first;
+		if (first >= last)
+			return;
 
-		if (last < _Size)
+		size_t at = groupOfIndex(first), keep = at;
+		_Size -= last - first;
+		s32 number = groups[at].first;
+		for (; at < groups.size(); at++)
 		{
-			memmove(blocks + first, blocks + last, (_Size - last) * sizeof(BASEBLOCKEX));
+			Group group = groups[at];
+			const s32 from = std::clamp(first - group.first, 0, group.count);
+			const s32 to = std::clamp(last - group.first, 0, group.count);
+			if (from < to)
+			{
+				memmove(group.blocks + from, group.blocks + to, (group.count - to) * sizeof(BASEBLOCKEX));
+				group.count -= to - from;
+			}
+			if (group.count == 0)
+			{
+				unused.push_back(group.blocks);
+				continue;
+			}
+			group.startpc = group.blocks[0].startpc;
+			group.first = number;
+			number += group.count;
+			groups[keep++] = group;
 		}
-
-		_Size -= range;
+		groups.resize(keep);
 	}
 };
 
@@ -151,7 +253,6 @@ protected:
 public:
 	BaseBlocks()
 		: recompiler(0)
-		, blocks(0x4000)
 	{
 	}
 
@@ -181,6 +282,12 @@ public:
 			return 0;
 
 		return &blocks[idx];
+	}
+
+	template <typename Function>
+	__fi void ForEach(const Function& function) const
+	{
+		blocks.forEach(function);
 	}
 
 	__fi BASEBLOCKEX* Get(u32 startpc)

@@ -25,6 +25,7 @@
 #include "common/FastJmp.h"
 #include "common/HeapArray.h"
 #include "common/Perf.h"
+#include "ps4/core/RecTimesPS4.h"
 #if defined(PCSX2_PS4_VM_BOOT)
 #include "ps4/core/SMCCheckPS4.h"
 #endif
@@ -451,6 +452,7 @@ void recCall(void (*func)())
 // =====================================================================================================
 
 static void recRecompile(const u32 startpc);
+static void recRecompileTimed(const u32 startpc);
 static void dyna_block_discard(u32 start, u32 sz);
 static void dyna_page_reset(u32 start, u32 sz);
 static void recError(u32 error);
@@ -571,7 +573,7 @@ static const void* _DynGen_JITCompile()
 
 	u8* retval = xGetAlignedCallTarget();
 
-	xFastCall((const void*)recRecompile, ptr32[&cpuRegs.pc]);
+	xFastCall((const void*)recRecompileTimed, ptr32[&cpuRegs.pc]);
 
 	// Orbis: orbis_probe_disp (jc:) removed - it fired per dispatch and cost
 	// measurable boot time. Re-add if dispatch targets are ever suspect again.
@@ -1162,6 +1164,7 @@ void recClear(u32 addr, u32 size)
 	if (blockidx == -1)
 		return;
 
+	const u64 clear_start = PS4RecTimes::Now();
 	u32 lowerextent = static_cast<u32>(-1), upperextent = 0, ceiling = static_cast<u32>(-1);
 
 	BASEBLOCKEX* pexblock = recBlocks[blockidx + 1];
@@ -1206,7 +1209,9 @@ void recClear(u32 addr, u32 size)
 
 	upperextent = std::min(upperextent, ceiling);
 
-	for (int i = 0; (pexblock = recBlocks[i]); i++)
+	// (AI-assisted) Upstream checks every block there is. A block never runs on past its 4 KB page (and one delay slot),
+	// so only those that start from one page earlier can reach this code.
+	for (int i = recBlocks.LastIndex(addr + size * 4 - 4); (pexblock = recBlocks[i]) && pexblock->startpc + 0x2000 > addr; i--)
 	{
 		if (s_pCurBlock == PC_GETBLOCK(pexblock->startpc))
 			continue;
@@ -1220,6 +1225,7 @@ void recClear(u32 addr, u32 size)
 
 	if (upperextent > lowerextent)
 		ClearRecLUT(PC_GETBLOCK(lowerextent), upperextent - lowerextent);
+	g_ps4_rec_times.Cleared(PS4RecTimes::Now() - clear_start);
 }
 
 
@@ -2758,6 +2764,14 @@ static bool recSkipTimeoutLoop(s32 reg, bool is_timeout_loop)
 	return true;
 }
 
+// (AI-assisted) The translation with its time, for the log.
+static void recRecompileTimed(const u32 startpc)
+{
+	const u64 start = PS4RecTimes::Now();
+	recRecompile(startpc);
+	g_ps4_rec_times.Translated(PS4RecTimes::Now() - start);
+}
+
 static void recRecompile(const u32 startpc)
 {
 	if (0)
@@ -2824,7 +2838,9 @@ static void recRecompile(const u32 startpc)
 	s_pCurBlockEx = recBlocks.Get(HWADDR(startpc));
 	pxAssert(!s_pCurBlockEx || s_pCurBlockEx->startpc != HWADDR(startpc));
 
+	const u64 list_start = PS4RecTimes::Now();
 	s_pCurBlockEx = recBlocks.New(HWADDR(startpc), (uptr)recPtr);
+	g_ps4_rec_times.list_ticks += PS4RecTimes::Now() - list_start;
 
 	pxAssert(s_pCurBlockEx);
 

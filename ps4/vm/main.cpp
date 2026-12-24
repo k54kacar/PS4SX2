@@ -42,6 +42,7 @@
 #include "ps4/core/IPUProfilePS4.h"
 #include "ps4/core/EEEventProfilePS4.h"
 #include "ps4/core/IOPProfilePS4.h"
+#include "ps4/core/RecTimesPS4.h"
 #include "ps4/core/SoundThreadPS4.h"
 #include "ps4/core/EEHotspotsPS4.h"
 #include "ps4/core/GSProfilePS4.h"
@@ -71,6 +72,7 @@
 #include <atomic>
 #include <algorithm>
 #include <cctype>
+#include <utility>
 #include <cmath>
 #include <dirent.h>
 #include <vector>
@@ -571,6 +573,13 @@ void VMHostPoll()
 			g_orbis_rec_compiles.load(std::memory_order_relaxed), g_orbis_rec_discards.load(std::memory_order_relaxed),
 			g_orbis_rec_page_resets.load(std::memory_order_relaxed), g_orbis_rec_full_resets.load(std::memory_order_relaxed),
 			g_orbis_rec_faults.load(std::memory_order_relaxed));
+		{
+			const PS4RecTimes times = std::exchange(g_ps4_rec_times, PS4RecTimes{});
+			constexpr double tsc_per_ms = 1.6e6; // rough: Jaguar TSC ~1.6 GHz
+			ProbeLog("EE translation: interval=%.2f blocks=%u ms=%.1f list_ms=%.1f (part of it) longest_ms=%.2f clears=%u clear_ms=%.1f\n",
+				interval, times.blocks, times.translate_ticks / tsc_per_ms, times.list_ticks / tsc_per_ms,
+				times.longest_ticks / tsc_per_ms, times.clears, times.clear_ticks / tsc_per_ms);
+		}
 		ProbeLog("VTLB cached access sites compiled: quad_reads=%llu writes=%llu (not runtime calls)\n",
 			static_cast<unsigned long long>(g_ps4_vtlb_cached_quad_reads),
 			static_cast<unsigned long long>(g_ps4_vtlb_cached_writes));

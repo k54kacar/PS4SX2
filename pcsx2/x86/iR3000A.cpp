@@ -1152,15 +1152,13 @@ static __fi u32 psxRecClearMem(u32 pc)
 		recBlocks.Remove(toRemoveFirst, (blockidx - 1));
 	}
 
-	blockidx = 0;
-	while (BASEBLOCKEX* pexblock = recBlocks[blockidx++])
-	{
-		if (pc >= pexblock->startpc && pc < pexblock->startpc + pexblock->size * 4) [[unlikely]]
+	recBlocks.ForEach([pc](const BASEBLOCKEX& block) {
+		if (pc >= block.startpc && pc < block.startpc + block.size * 4) [[unlikely]]
 		{
 			DevCon.Error("[IOP] Impossible block clearing failure");
 			pxFail("[IOP] Impossible block clearing failure");
 		}
-	}
+	});
 
 	iopClearRecLUT(PSX_GETBLOCK(lowerextent), upperextent - lowerextent);
 

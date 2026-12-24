@@ -2274,7 +2274,10 @@ namespace PS4GameMenu
 	{
 		if (s_loading_visible || s_intro_visible)
 			return -1.0f;
-		return s_visible ? 130.0f : 98.0f; // below the menu's clock, below the performance bar
+		if (!s_visible)
+			return 98.0f; // below the performance bar
+		// Below the menu's clock; Index has the game's title there, so in that theme over its screenshots.
+		return s_gs_theme == PS4Theme::Id::Index ? 752.0f : 130.0f;
 	}
 
 	bool PlacePausedGame(float rect[4])
