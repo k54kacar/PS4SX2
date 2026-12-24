@@ -1489,6 +1489,9 @@ namespace PS4Theme
 	unsigned LoadFonts(const char* folder, FileExists exists)
 	{
 		constexpr const char* families[3] = {"Figtree", "Archivo", "Lexend"};
+		// These have no Cyrillic or Greek: the menu font fills in the characters they miss.
+		const std::string fallback = std::string(folder) + "/Gontserrat-Regular.ttf";
+		const bool has_fallback = exists(fallback.c_str());
 		unsigned loaded = 0;
 		for (int i = 0; i < 3; i++)
 		{
@@ -1496,6 +1499,13 @@ namespace PS4Theme
 				const std::string path = std::string(folder) + "/" + families[i] + "-" + weight + ".ttf";
 				ImFont* font = exists(path.c_str()) ? ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), 32.0f) : nullptr;
 				loaded += font ? 1 : 0;
+				if (font && has_fallback)
+				{
+					ImFontConfig config;
+					config.MergeMode = true;
+					config.DstFont = font;
+					ImGui::GetIO().Fonts->AddFontFromFileTTF(fallback.c_str(), 32.0f, &config);
+				}
 				return font;
 			};
 			s.faces[i].regular = load("Regular");

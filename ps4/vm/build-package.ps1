@@ -108,7 +108,7 @@ if (Test-Path -LiteralPath $patchesTar) {
 New-Item -ItemType Directory -Force -Path (Join-Path $packageDir 'resources/licenses') | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/licenses/speex-resampler.txt') -Destination (Join-Path $packageDir 'resources/licenses/speex-resampler.txt')
 $packageFiles += 'resources/licenses/speex-resampler.txt'
-foreach ($license in @('libchdr.txt', 'lzma.txt')) {
+foreach ($license in @('libchdr.txt', 'lzma.txt', 'figtree.txt', 'archivo.txt', 'lexend.txt')) {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot "assets/licenses/$license") -Destination (Join-Path $packageDir "resources/licenses/$license")
   $packageFiles += "resources/licenses/$license"
 }
