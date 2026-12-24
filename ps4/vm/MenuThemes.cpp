@@ -780,17 +780,17 @@ namespace PS4Theme
 			}
 		}
 
-		void DrawPill(Canvas& c, const Look& t, const std::string& text, float alpha)
+		void DrawPill(Canvas& c, const Look& t, const std::string& text, float alpha, float y)
 		{
 			FadeScope fade(c, alpha);
 			const std::string fitted = c.Fit(text, 30, true, W - 260);
 			const float w = c.Width(fitted, 30, true) + 72;
-			c.Shadow(W / 2 - w / 2, 884, w, 76, 0.5f, 24);
-			c.Rect(W / 2 - w / 2, 884, w, 76, Rgb(t.accent), t.r * 1.5f);
-			c.Text(fitted, W / 2, 933, 30, Rgb(t.on_accent), Bold | Center);
+			c.Shadow(W / 2 - w / 2, y, w, 76, 0.5f, 24);
+			c.Rect(W / 2 - w / 2, y, w, 76, Rgb(t.accent), t.r * 1.5f);
+			c.Text(fitted, W / 2, y + 49, 30, Rgb(t.on_accent), Bold | Center);
 		}
 		// `keep`: stays until the text changes.
-		void DrawToast(Canvas& c, const Look& t, const std::string& text, bool keep)
+		void DrawToast(Canvas& c, const Look& t, const std::string& text, bool keep, float y = 884.0f)
 		{
 			if (text != s.toast)
 			{
@@ -806,7 +806,7 @@ namespace PS4Theme
 				return;
 			const float out = keep ? 1.0f : (stay - age) / 0.26f;
 			s.live = true;
-			DrawPill(c, t, text, std::min(1.0f, std::min(age / 0.14f, out)));
+			DrawPill(c, t, text, std::min(1.0f, std::min(age / 0.14f, out)), y);
 		}
 		void DrawLetter(Canvas& c, const Look& t, const Launcher& l)
 		{
@@ -1016,7 +1016,7 @@ namespace PS4Theme
 			std::vector<std::string> labels;
 			for (const Page page : pages)
 			{
-				const size_t number = page == Page::Library ? l.library_count : page == Page::Favorites ? l.favorite_count : 0;
+				const size_t number = page == Page::Library ? (l.library_complete ? l.library_count : 0) : page == Page::Favorites ? l.favorite_count : 0;
 				labels.push_back(number ? std::string(PageName(page)) + " " + std::to_string(number) : PageName(page));
 			}
 			float size = 30.0f, gap = 48.0f;
@@ -1165,7 +1165,11 @@ namespace PS4Theme
 				for (int i = 1; i < 60; i++)
 				{
 					const float a = static_cast<float>(i) * 0.61803f, b = static_cast<float>(i) * 0.75488f, d = static_cast<float>(i) * 0.569f;
-					c.Circle((a - std::floor(a)) * W, (b - std::floor(b)) * 660, 1.4f + (d - std::floor(d)) * 1.5f, IM_COL32(255, 255, 255, 153));
+					const float x = (a - std::floor(a)) * W, y = (b - std::floor(b)) * 660;
+					// Not behind the greeting, the clock, the kinds and the list of games: there a star looks like a stray dot.
+					if ((y > 56 && y < 124 && (x < 480 || x > W - 260)) || (y > 230 && x > 300 && x < 1220) || (y > 300 && y < 440))
+						continue;
+					c.Circle(x, y, 1.4f + (d - std::floor(d)) * 1.5f, IM_COL32(255, 255, 255, 153));
 				}
 			}
 			const float part = night ? std::fmod(hour + 3.0f, 24.0f) / 9.0f : (hour - 6.0f) / 15.0f;
@@ -1550,12 +1554,14 @@ namespace PS4Theme
 		}
 		else if (l.theme != Id::Index)
 			DrawLetter(c, look, l);
+		// Stage has the game's title and "Continues from slot 2" where the message goes in the other themes.
+		const float toast_y = l.theme == Id::Stage ? 128.0f : 884.0f;
 		if (l.settings)
 			DrawToast(c, look, l.settings->status, false);
 		else if (!l.connected)
-			DrawToast(c, look, "Connect a controller to choose a game", true);
+			DrawToast(c, look, "Connect a controller to choose a game", true, toast_y);
 		else
-			DrawToast(c, look, l.page == Page::Disc && !panel ? std::string() : l.status, l.busy);
+			DrawToast(c, look, l.page == Page::Disc && !panel ? std::string() : l.status, l.busy, toast_y);
 		if (l.exit_dialog)
 			DrawExit(c, look, l.exit_confirm);
 	}

@@ -879,9 +879,9 @@ namespace PS4Settings
 		}
 	} // namespace
 
-	bool OpenGame()
+	bool OpenGame(const std::string& title)
 	{
-		return OpenGameScope(VMManager::GetDiscSerial(), VMManager::GetDiscCRC(), VMManager::GetTitle(true), true);
+		return OpenGameScope(VMManager::GetDiscSerial(), VMManager::GetDiscCRC(), title.empty() ? VMManager::GetTitle(true) : title, true);
 	}
 
 	bool OpenGameFor(const std::string& serial, u32 crc, const std::string& title)

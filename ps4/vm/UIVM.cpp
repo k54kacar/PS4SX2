@@ -116,7 +116,7 @@ namespace
 		std::string title;
 		std::string message;
 		float duration;
-		Common::Timer::Value start;
+		Common::Timer::Value start; // when it was first drawn, 0 before that
 	};
 	std::mutex s_notification_lock;
 	std::deque<OSDNotification> s_notifications;
@@ -124,7 +124,8 @@ namespace
 	void DrawNotifications()
 	{
 		std::lock_guard<std::mutex> lock(s_notification_lock);
-		if (s_notifications.empty())
+		const float top = PS4GameMenu::NotificationTop();
+		if (s_notifications.empty() || top < 0.0f)
 			return;
 
 		const ImVec2 display = ImGui::GetIO().DisplaySize;
@@ -140,10 +141,12 @@ namespace
 		ImDrawList* draw = ImGui::GetForegroundDrawList();
 
 		const Common::Timer::Value now = Common::Timer::GetCurrentValue();
-		float y = margin + 70.0f * scale; // below the performance bar
+		float y = top * scale;
 		unsigned shown = 0;
 		for (auto it = s_notifications.begin(); it != s_notifications.end();)
 		{
+			if (it->start == 0)
+				it->start = now; // its time starts now, not behind a loading screen
 			const float age = static_cast<float>(Common::Timer::ConvertValueToSeconds(now - it->start));
 			if (age >= it->duration)
 			{
@@ -438,8 +441,7 @@ namespace ImGuiFullscreen
 									  [&key](const OSDNotification& n) { return n.key == key; }),
 				s_notifications.end());
 		}
-		s_notifications.push_back({std::move(key), std::move(title), std::move(text), std::max(duration, 1.0f),
-			Common::Timer::GetCurrentValue()});
+		s_notifications.push_back({std::move(key), std::move(title), std::move(text), std::max(duration, 1.0f), 0});
 		while (s_notifications.size() > 8)
 			s_notifications.pop_front();
 	}

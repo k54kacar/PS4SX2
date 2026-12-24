@@ -45,7 +45,8 @@ namespace PS4Settings
 	// Library menu (no VM running).
 	void OpenGlobal();
 	// emulator menu with the VM paused; false when no game is identified (serial/CRC unknown).
-	bool OpenGame();
+	// `title`: as the menu shows it; the game database does not know every version.
+	bool OpenGame(const std::string& title);
 	// (AI-assisted) Library "Game settings" page: the same page for a game that is not running (serial and
 	// CRC read from its image). Values are saved to its game file and apply when it starts.
 	bool OpenGameFor(const std::string& serial, u32 crc, const std::string& title);

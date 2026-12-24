@@ -754,7 +754,7 @@ void VMHostPoll()
 	if (confirm && row == RowGameSettings && !cancel)
 	{
 		// (AI-assisted) Game settings page; the pause panel is hidden while it is open.
-		if (PS4Settings::OpenGame())
+		if (PS4Settings::OpenGame(PS4GameMenu::SelectedTitle()))
 			PS4GameMenu::SetInGameMenu(false, 0);
 		s_game_menu_direction = 0;
 		return;

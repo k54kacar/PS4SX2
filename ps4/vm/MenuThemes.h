@@ -145,6 +145,7 @@ namespace PS4Theme
 		std::shared_ptr<const Games> games;
 		size_t selected = 0;
 		size_t library_count = 0;
+		bool library_complete = false; // the games on the network are in it too (or there is no share)
 		size_t favorite_count = 0;
 		std::string status; // toast, or the line below the disc
 		bool busy = false;  // the status describes something that is still going on

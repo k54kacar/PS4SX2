@@ -13,6 +13,7 @@ namespace PS4GameMenu
 	// (AI-assisted) Serial of the game Select returned (disc, image or network game; empty when unknown), so
 	// main.cpp can read the game's own EXPERIMENTAL switches before the VM starts.
 	const std::string& SelectedSerial();
+	const std::string& SelectedTitle(); // as the menu shows it
 	// GS thread only, called from RenderOSD for the launcher or pause panel.
 	bool Render();
 	// CPU thread: update the full-screen boot artwork and its real startup stage.
@@ -41,6 +42,8 @@ namespace PS4GameMenu
 	void RedrawInGame();
 	// GS thread: a theme draws the screen, so the Classic pages must not.
 	bool ThemeOnScreen();
+	// GS thread: where the first notification goes on a 1080-line screen. Negative: not now, a loading screen is up.
+	float NotificationTop();
 	// GS thread, before the paused game is drawn: a theme may show it smaller (x1, y1, x2, y2).
 	bool PlacePausedGame(float rect[4]);
 } // namespace PS4GameMenu

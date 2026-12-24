@@ -477,7 +477,14 @@ namespace PS4GameMenu
 					struct stat info{};
 					if (stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0)
 					{
-						Item item{name.substr(0, dot), path, LoadCover(name), false, {}};
+						// "SLES_528.22.Prince of Persia.iso" is shown without the serial, like the games on the network.
+						const std::string title = PS4Smb::GameFromPath(path).title;
+						Item item{title, path, LoadCover(name), false, {}};
+						if (title + name.substr(dot) != name && (!item.cover || (s_cover_style_3d && !IsCover3D(item.cover))))
+						{
+							if (auto cover = LoadCover(title + ".iso")) // downloaded covers have the title as their name
+								item.cover = std::move(cover);
+						}
 						item.size = static_cast<u64>(info.st_size);
 						ReadImageInfo(item);
 						if (!item.cover && !item.serial.empty())
@@ -1046,6 +1053,7 @@ namespace PS4GameMenu
 		std::string s_selected_serial;
 	}
 	const std::string& SelectedSerial() { return s_selected_serial; }
+	const std::string& SelectedTitle() { return s_launched.title; }
 	unsigned ContinueSlot() { return s_continue_slot; }
 	const std::string& ContinueText() { return s_continue_text; }
 
@@ -1245,6 +1253,8 @@ namespace PS4GameMenu
 				struct stat config{};
 				if (stat(PS4Smb::ConfigFile, &config) == 0 && s_network_scan.Start())
 					status = "Reading the network share...";
+				else
+					s_launcher.library_complete = true;
 			}
 			else if (view == LibraryView::Settings && !PS4Settings::IsOpen())
 			{
@@ -1351,6 +1361,7 @@ namespace PS4GameMenu
 			if (s_network_scan.Collect())
 			{
 				const PS4Smb::ScanResult& network = s_network_scan.result;
+				s_launcher.library_complete = true;
 				if (network.enabled)
 				{
 					network_games = network.games;
@@ -2259,6 +2270,12 @@ namespace PS4GameMenu
 
 	bool Themed() { return s_theme != PS4Theme::Id::Classic; }
 	bool ThemeOnScreen() { return s_gs_theme != PS4Theme::Id::Classic; }
+	float NotificationTop()
+	{
+		if (s_loading_visible || s_intro_visible)
+			return -1.0f;
+		return s_visible ? 130.0f : 98.0f; // below the menu's clock, below the performance bar
+	}
 
 	bool PlacePausedGame(float rect[4])
 	{
