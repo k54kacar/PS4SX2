@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PS4SX2 menu concepts</title>
+<meta name="claude:search" content="Five working menu designs for PS4SX2, a PS2 emulator on the PS4: Stage (cover flow), Shelf, Crossbar, Index (list) and Four buttons. You try each one with a keyboard, controller or on-screen buttons, compare them, and pick one. A large TV screen with five small previews under it.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=Barlow+Condensed:wght@500;600;700&family=Figtree:wght@500;600;700&family=Fredoka:wght@500;600&family=Lexend:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<header>
+	<h1>Five menus for PS4SX2</h1>
+	<p>Try each one and pick your favorite. Arrow keys move, Enter is ✕, Escape is ○, Space is OPTIONS. A controller works too.</p>
+</header>
+<main>
+	<div id="stage"><canvas id="screen" width="1920" height="1080" tabindex="-1" role="img" aria-label="The selected menu design, shown as on a TV"></canvas></div>
+	<nav id="picker" aria-label="Menu designs"></nav>
+	<section id="about">
+		<div>
+			<h2 id="name"></h2>
+			<p id="line"></p>
+			<dl><dt>Borrowed from</dt><dd id="from"></dd><dt>Strong</dt><dd id="good"></dd><dt>Weak</dt><dd id="bad"></dd></dl>
+			<p id="time"><label for="hour">Time of day</label> <select id="hour"><option value="">Now</option><option value="7">Morning</option><option value="13">Afternoon</option><option value="19">Evening</option><option value="23">Night</option></select></p>
+		</div>
+		<div>
+			<div id="pad" role="group" aria-label="Controller">
+				<div class="row"><button data-b="l2">L2</button><button data-b="l1">L1</button><button data-b="tp">Touchpad</button><button data-b="op">Options</button><button data-b="r1">R1</button><button data-b="r2">R2</button></div>
+				<div class="row two">
+					<div class="cross"><button data-b="up" aria-label="Up">▲</button><button data-b="left" aria-label="Left">◀</button><button data-b="right" aria-label="Right">▶</button><button data-b="down" aria-label="Down">▼</button></div>
+					<div class="cross"><button data-b="t" aria-label="Triangle">△</button><button data-b="s" aria-label="Square">□</button><button data-b="o" aria-label="Circle">○</button><button data-b="x" aria-label="Cross">✕</button></div>
+				</div>
+			</div>
+			<p id="padnote">Keyboard: W △, A □, S ✕, D ○, Q and E are L1 and R1, Z and C are L2 and R2, T is the touchpad, 1 to 5 switch design.</p>
+			<p><button id="full" type="button">Full screen</button></p>
+		</div>
+	</section>
+	<section id="speed">
+		<h2>Button presses to start a game</h2>
+		<p>Average over a library of 218 games, counted from the moment the menu opens. Every step counts as one press, also while you hold a direction.</p>
+		<div id="bars"></div>
+	</section>
+	<footer>
+		<p id="source"></p>
+		<p id="own"><label for="files">Use your own covers: choose your OPL ART folder</label> <input id="files" type="file" webkitdirectory multiple></p>
+	</footer>
+</main>
+<script src="art/library.js"></script>
+<script src="draw.js"></script>
+<script src="model.js"></script>
+<script src="shared.js"></script>
+<script src="concept-stage.js"></script>
+<script src="concept-shelf.js"></script>
+<script src="concept-crossbar.js"></script>
+<script src="concept-index.js"></script>
+<script src="concept-buttons.js"></script>
+<script src="page.js"></script>
+</body>
+</html>

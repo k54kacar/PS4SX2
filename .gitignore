@@ -20,3 +20,6 @@ ps4/deps/src/
 **/__pycache__/
 *.pyc
 /ci-output/
+
+# (AI-assisted) Your own game artwork for the menu concepts
+/ps4/ui-concepts/art/
