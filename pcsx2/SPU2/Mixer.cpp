@@ -14,7 +14,8 @@
 
 // (AI-assisted) PS4SX2 round 9b: the per-voice functions take Irq = "either core has its IRQ enabled", worked out once per
 // output sample (nothing in the voice loop can change IRQEnable). Without an IRQ the address checks and their external calls
-// drop out of all 48 voices. Interpolation uses SSE4.1. Output and voice state are bit-identical to the upstream mixer.
+// drop out of all 48 voices. Interpolation uses SSE4.1. Output and voice state are bit-identical to the upstream mixer, except
+// where voices share a loop (see GetNextDataBuffered).
 
 // LOOP/END sets the ENDX bit and sets NAX to LSA, and the voice is muted if LOOP is not set
 // LOOP seems to only have any effect on the block with LOOP/END set, where it prevents muting the voice
@@ -123,6 +124,17 @@ static __forceinline void GetNextDataBuffered(V_Core& thiscore, uint voiceidx)
 
 			if (IsDevBuild)
 				g_counter_cache_hits++;
+		}
+		else if (cacheLine.Validated)
+		{
+			// (AI-assisted) Another voice decoded this block with a different history (two voices in the same loop) and may
+			// still be reading it. Upstream overwrites it under that voice; decode into this voice's own block instead.
+			static s16 own_block[2][V_Core::NumVoices][pcm_DecodedSamplesPerBlock];
+			vc.SBuffer = own_block[thiscore.Index][voiceidx];
+			XA_decode_block(vc.SBuffer, GetMemPtr(vc.NextA & 0xFFFF8), vc.Prev1, vc.Prev2);
+
+			if (IsDevBuild)
+				g_counter_cache_misses++;
 		}
 		else
 		{

@@ -264,7 +264,7 @@ struct V_Voice
 	// Last outputted audio value, used for voice modulation.
 	s32 OutX;
 
-	// SBuffer now points directly to an ADPCM cache entry.
+	// SBuffer now points directly to an ADPCM cache entry (or to the voice's own block, see GetNextDataBuffered).
 	s16* SBuffer;
 
 	// Each voice has a buffer of decoded samples
