@@ -14,6 +14,8 @@
 
 #include "common/Error.h"
 
+#include "ps4/core/SoundThreadPS4.h" // (AI-assisted) Sync() takes the SPU2 state back from the sound thread
+
 const StereoOut32 StereoOut32::Empty(0, 0);
 
 namespace SPU2
@@ -69,6 +71,7 @@ void SPU2writeDMA4Mem(u16* pMem, u32 size) // size now in 16bit units
 
 void SPU2interruptDMA4()
 {
+	PS4SoundThread::Sync();
 	SPU2::FileLog("[%10d] SPU2 interruptDMA4\n", Cycles);
 	if (Cores[0].DmaMode)
 		Cores[0].Regs.STATX |= 0x80;
@@ -78,6 +81,7 @@ void SPU2interruptDMA4()
 
 void SPU2interruptDMA7()
 {
+	PS4SoundThread::Sync();
 	SPU2::FileLog("[%10d] SPU2 interruptDMA7\n", Cycles);
 	if (Cores[1].DmaMode)
 		Cores[1].Regs.STATX |= 0x80;
@@ -106,6 +110,8 @@ void SPU2writeDMA7Mem(u16* pMem, u32 size)
 
 void SPU2::CreateOutputStream()
 {
+	PS4SoundThread::Sync(); // it writes to the stream
+
 	// Initialize volume and mute settings on new session.
 	if (!s_output_stream)
 	{
@@ -231,6 +237,8 @@ bool SPU2::IsAudioCaptureActive()
 
 void SPU2::InternalReset(bool psxmode)
 {
+	PS4SoundThread::Sync();
+
 	spu2Mix = MULTI_ISA_SELECT(spu2Mix);
 	spu2MixBatch = MULTI_ISA_SELECT(spu2MixBatch);
 	ReverbDownsample = MULTI_ISA_SELECT(ReverbDownsample);
@@ -266,6 +274,7 @@ void SPU2::OnTargetSpeedChanged()
 	if (!s_output_stream)
 		return;
 
+	PS4SoundThread::Sync();
 	if (!s_output_stream->IsStretchEnabled())
 	{
 		s_output_stream->EmptyBuffer();
@@ -308,6 +317,7 @@ bool SPU2::Open()
 	InternalReset(false);
 
 	CreateOutputStream();
+	PS4SoundThread::Start(spu2MixBatch);
 
 #ifdef PCSX2_DEVBUILD
 	WaveDump::Open();
@@ -318,6 +328,7 @@ bool SPU2::Open()
 
 void SPU2::Close()
 {
+	PS4SoundThread::Stop();
 	FileLog("[%10d] SPU2 Close\n", Cycles);
 
 	s_output_stream.reset();
@@ -340,6 +351,7 @@ void SPU2::CheckForConfigChanges(const Pcsx2Config& old_config)
 {
 	const Pcsx2Config::SPU2Options& opts = EmuConfig.SPU2;
 	const Pcsx2Config::SPU2Options& old_opts = old_config.SPU2;
+	PS4SoundThread::Sync();
 
 	// No need to reinit for volume change.
 	if (opts.OutputMuted != old_opts.OutputMuted)
@@ -388,7 +400,7 @@ void SPU2::CheckForConfigChanges(const Pcsx2Config& old_config)
 
 void SPU2async()
 {
-	TimeUpdate(psxRegs.cycle);
+	TimeUpdateFromTimer(psxRegs.cycle);
 }
 
 u16 SPU2read(u32 rmem)
@@ -406,6 +418,7 @@ u16 SPU2read(u32 rmem)
 
 	if (omem == 0x1f9001AC)
 	{
+		PS4SoundThread::Sync();
 		Cores[core].ActiveTSA = Cores[core].TSA;
 		for (int i = 0; i < 2; i++)
 		{
@@ -486,6 +499,7 @@ s32 SPU2freeze(FreezeAction mode, freezeData* data)
 		return -1;
 	}
 
+	PS4SoundThread::Sync();
 	auto& spud = (SPU2Savestate::DataBlock&)*(data->data);
 
 	switch (mode)

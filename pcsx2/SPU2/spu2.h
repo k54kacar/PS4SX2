@@ -88,5 +88,6 @@ extern void SPU2BatchReschedule(); // after a write or DMA start: do not sleep p
 
 extern void CounterUpdate(u32 DMAICounter);
 extern void TimeUpdate(u64 cClocks);
+extern void TimeUpdateFromTimer(u64 cClocks); // (AI-assisted) may leave the last block to the sound thread; the caller must not use SPU2 state after it
 extern void SPU2_FastWrite(u32 rmem, u16 value);
 

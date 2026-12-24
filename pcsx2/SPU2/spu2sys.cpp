@@ -7,9 +7,8 @@
 // This module contains (most!) stuff which is directly related to SPU2 emulation.
 // Contents should be cross-platform compatible whenever possible.
 
-#if defined(PCSX2_PS4_VM_BOOT)
 #include "ps4/core/IOPProfilePS4.h"
-#endif
+#include "ps4/core/SoundThreadPS4.h"
 #include "IopCounters.h"
 #include "IopDma.h"
 #include "IopHw.h"
@@ -319,27 +318,56 @@ __forceinline void CheckDMAProgress(int cid)
 static constexpr uint TickInterval = 768;
 static constexpr int SanityInterval = 4800;
 
-#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) Samples before the one at which AutoDMA (streamed music) refills its buffer. That one reads IOP memory and
+// starts an IOP DMA interrupt, so the EE thread mixes it, on time. SPU2_NO_REFILL without AutoDMA.
+static constexpr u32 SPU2_NO_REFILL = 0xffffffffu;
+static __forceinline u32 SamplesBeforeRefill(u32 position)
+{
+	const bool streaming = Cores[0].InputDataLeft || Cores[0].AutoDMACtrl || Cores[1].InputDataLeft || Cores[1].AutoDMACtrl;
+	return streaming ? ((0x80 - (position & 0x7f)) & 0x7f) : SPU2_NO_REFILL;
+}
+
+// (AI-assisted) True while mixing touches nothing but the SPU2's own state: no IRQ, transfer or special output mode.
+// PlayMode 1 only copies the output to the optical port: it mixes exactly like 0, and most games use it.
+static __forceinline bool MixingIsIsolated()
+{
+	return PlayMode <= 1 && !Cores[0].IRQEnable && !Cores[1].IRQEnable && Cores[0].DMAICounter <= 0 && Cores[1].DMAICounter <= 0 &&
+	       !Cores[0].InputDataTransferred && !Cores[1].InputDataTransferred;
+}
+
+static constexpr u32 SPU2_REFILL_LEAD = 8; // the sound thread has these samples' time to finish before a refill
+static constexpr u32 SPU2_MIN_HANDOVER = 8; // waking the sound thread costs more than mixing fewer samples here
+
+template <bool from_timer>
 static void TimeUpdateBody(u64 cClocks);
 // (AI-assisted) IOP profile: SPU2 mixing time (outermost call only).
-void TimeUpdate(u64 cClocks)
+template <bool from_timer>
+static __forceinline void TimeUpdateProfiled(u64 cClocks)
 {
 	if (!PS4IOPProfile::s_state.enabled || PS4IOPProfile::s_state.spu2_depth != 0)
 	{
-		TimeUpdateBody(cClocks);
+		TimeUpdateBody<from_timer>(cClocks);
 		return;
 	}
 	PS4IOPProfile::s_state.spu2_depth++;
 	const std::uint64_t t0 = PS4IOPProfile::Now();
-	TimeUpdateBody(cClocks);
+	TimeUpdateBody<from_timer>(cClocks);
 	PS4IOPProfile::s_state.spu2_ticks += PS4IOPProfile::Now() - t0;
 	PS4IOPProfile::s_state.spu2_depth--;
 }
-static __forceinline void TimeUpdateBody(u64 cClocks)
-#else
-__forceinline void TimeUpdate(u64 cClocks)
-#endif
+void TimeUpdate(u64 cClocks)
 {
+	TimeUpdateProfiled<false>(cClocks);
+}
+void TimeUpdateFromTimer(u64 cClocks)
+{
+	TimeUpdateProfiled<true>(cClocks);
+}
+
+template <bool from_timer>
+static __forceinline void TimeUpdateBody(u64 cClocks)
+{
+	PS4SoundThread::Sync(); // everything below, and every caller, uses the state
 	u32 dClocks = cClocks - lClocks;
 
 	// Sanity Checks:
@@ -381,8 +409,20 @@ __forceinline void TimeUpdate(u64 cClocks)
 					Cores[c].KeyOn = 0;
 				}
 			}
+			if (from_timer && MixingIsIsolated())
+			{
+				// The timer looks at nothing afterwards: let the sound thread mix this block and leave what remains, if the event
+				// came late, to the next event. No transfer is active, so there is no DMA progress to check either.
+				const u32 handed = std::min(ticks, SamplesBeforeRefill(OutPos));
+				if (handed >= SPU2_MIN_HANDOVER && PS4SoundThread::Submit(handed, (OutPos + handed) & 0x1ff))
+				{
+					lClocks += handed * TickInterval;
+					return;
+				}
+			}
 			dClocks -= ticks * TickInterval;
 			lClocks += ticks * TickInterval;
+			PS4SoundThread::CountMixedOnEE(ticks);
 			spu2MixBatch(ticks);
 			continue;
 		}
@@ -406,6 +446,7 @@ __forceinline void TimeUpdate(u64 cClocks)
 			}
 		}
 
+		PS4SoundThread::CountMixedOnEE(1);
 		spu2Mix();
 	}
 
@@ -415,18 +456,15 @@ __forceinline void TimeUpdate(u64 cClocks)
 
 u32 SPU2BatchTicks()
 {
-	if (!g_ps4_spu2_fast || PlayMode != 0 || Cores[0].IRQEnable || Cores[1].IRQEnable)
+	// Also runs while the sound thread mixes a block. Such a block changes OutPos, but nothing else that is read here.
+	if (!g_ps4_spu2_fast || !MixingIsIsolated())
 		return 1;
-	u32 ticks = SPU2_MAX_BATCH;
-	for (const V_Core& core : Cores)
-	{
-		if (core.DMAICounter > 0 || core.InputDataTransferred)
-			return 1;
-		// AutoDMA (streamed music) refills when OutPos reaches a multiple of 0x80: mix up to and including that sample.
-		if (core.InputDataLeft || core.AutoDMACtrl)
-			ticks = std::min<u32>(ticks, ((0x80 - (OutPos & 0x7f)) & 0x7f) + 1);
-	}
-	return std::max<u32>(ticks, 1);
+	const u32 before_refill = SamplesBeforeRefill(PS4SoundThread::Position(OutPos));
+	if (before_refill == SPU2_NO_REFILL)
+		return SPU2_MAX_BATCH;
+	if (before_refill > SPU2_REFILL_LEAD)
+		return std::min(before_refill - SPU2_REFILL_LEAD, SPU2_MAX_BATCH);
+	return before_refill + 1; // up to and including the refill
 }
 
 void SPU2BatchReschedule()

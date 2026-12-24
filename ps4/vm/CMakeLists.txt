@@ -316,6 +316,7 @@ add_executable(vm_boot main.cpp GameMenu.cpp MenuThemes.cpp MenuArtPS4.cpp Setti
   "${PCSX2_ROOT}/ps4/core/GSProfilePS4.cpp"
   "${PCSX2_ROOT}/ps4/core/EEEventProfilePS4.cpp"
   "${PCSX2_ROOT}/ps4/core/IOPProfilePS4.cpp"
+  "${PCSX2_ROOT}/ps4/core/SoundThreadPS4.cpp"
   "${PCSX2_ROOT}/ps4/core/EEHotspotsPS4.cpp"
   "${PCSX2_ROOT}/ps4/core/ThreadAffinityPS4.cpp"
   "${PCSX2_ROOT}/ps4/core/AudioStreamPS4.cpp"

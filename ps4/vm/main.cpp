@@ -42,6 +42,7 @@
 #include "ps4/core/IPUProfilePS4.h"
 #include "ps4/core/EEEventProfilePS4.h"
 #include "ps4/core/IOPProfilePS4.h"
+#include "ps4/core/SoundThreadPS4.h"
 #include "ps4/core/EEHotspotsPS4.h"
 #include "ps4/core/GSProfilePS4.h"
 #include "HostPollGate.h"
@@ -1201,6 +1202,7 @@ static void* RunVM(void*)
 	// /data/PS4SX2/vm-rec-vtlb-pushpop or the Settings page brings the old sequences back.
 	settings->SetBoolValue("PS4SX2", "RecConstFast", access("/data/PS4SX2/vm-rec-vtlb-pushpop", F_OK) != 0);
 	settings->SetBoolValue("PS4SX2", "FastAudio", true); // (AI-assisted) block mixing + stretch thread
+	settings->SetBoolValue("PS4SX2", "SoundThread", true); // (AI-assisted) the blocks on a helper core
 	settings->SetBoolValue("PS4SX2", "GSClearBlocks", true); // (AI-assisted) PS5SX2 b64c022
 	settings->SetBoolValue("PS4SX2", "VifDynarec", true); // (AI-assisted) on since PKG-52 (GoW II gameplay +6%)
 	// Library cover style (Settings > LIBRARY): 0 = flat, 1 = 3D.
@@ -1312,7 +1314,8 @@ static void* RunVM(void*)
 #endif
 	g_ps4_gs_clear_pixels = !experimental("GSClearBlocks", true);
 	g_ps4_spu2_fast = experimental("FastAudio", true);
-	ProbeLog("Experimental: fast audio=%s\n", g_ps4_spu2_fast ? "on" : "off");
+	PS4SoundThread::enabled = experimental("SoundThread", true);
+	ProbeLog("Experimental: fast audio=%s sound on its own core=%s\n", g_ps4_spu2_fast ? "on" : "off", PS4SoundThread::enabled ? "on" : "off");
 	g_ps4_gs_tuning = experimental("GSTuning", false);
 	if (g_ps4_gs_tuning)
 	{

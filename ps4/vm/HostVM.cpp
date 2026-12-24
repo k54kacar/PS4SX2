@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 #include "ps4/core/IOPProfilePS4.h"
+#include "ps4/core/SoundThreadPS4.h"
 #include "Host.h"
 #include "GS/GS.h"
 #include "VMManager.h"
@@ -294,6 +295,7 @@ void Host::OnPerformanceMetricsUpdated()
 	PS4WorkerProfile::LogInterval(profile_interval);
 	PS4PrintClearStats(profile_interval, &ProbeLog); // (AI-assisted) GSRendererHW.cpp: ClearGSLocalMemory's share
 	PS4IOPProfile::LogInterval(profile_interval, &ProbeLog); // (AI-assisted) marker vm-profile-iop
+	PS4SoundThread::LogInterval(profile_interval, &ProbeLog); // (AI-assisted) samples mixed on the helper core and on the EE core
 	ProbeLog("Render configuration: internal_scale=%.2f aspect_mode=%u\n",
 		static_cast<double>(GSConfig.UpscaleMultiplier), static_cast<unsigned>(GSConfig.AspectRatio));
 }

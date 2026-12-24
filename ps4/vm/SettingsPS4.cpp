@@ -163,6 +163,10 @@ namespace PS4Settings
 					"On by default: mixes the PS2's 48 voices in blocks and stretches the sound on its own thread, so the EE has more "
 					"time for the game. Turn off if a game has missing or crackling sound. Applies when the next game starts.",
 					"PS4SX2", "FastAudio", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, false},
+				{nullptr, "Sound on its own core",
+					"On by default: another CPU core mixes the PS2's sound while the EE goes on with the game. Needs Fast audio. Turn off "
+					"if a game has missing or crackling sound. Applies when the next game starts.",
+					"PS4SX2", "SoundThread", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, false},
 				{nullptr, "Fast GS memory clears",
 					"From PS5SX2, on by default: GS memory clears outside the page-aligned fast path fill whole 256-byte blocks "
 					"instead of pixel by pixel (Guitar Hero III: 6-7x less clearing time). Applies when the next game starts.",
@@ -205,6 +209,7 @@ namespace PS4Settings
 				{"GSTuning", "Keeps this app's faster graphics settings. Applies when the next game starts."},
 				{"RecConstFast", "A speed-up. Turn it off if a game crashes. Applies when the next game starts."},
 				{"FastAudio", "Leaves more time for the game. Turn it off if sound crackles or goes missing. Applies when the next game starts."},
+				{"SoundThread", "Another CPU core makes the sound. Needs Fast audio. Turn it off if sound crackles. Applies when the next game starts."},
 				{"GSClearBlocks", "A speed-up for games such as Guitar Hero III. Applies when the next game starts."},
 				{"VifDynarec", "Helps games with a lot of 3D geometry. Turn it off if a game shows broken shapes. Applies when the next game starts."},
 			};
