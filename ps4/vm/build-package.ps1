@@ -70,6 +70,14 @@ foreach ($shaderFile in $shaderFiles) {
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $packageDir 'resources/fonts') | Out-Null
 Copy-Item -LiteralPath $fontSource -Destination (Join-Path $packageDir 'resources/fonts/Gontserrat-Regular.ttf')
+# (AI-assisted) Optional typefaces for the menu themes (MenuThemes.cpp); without them Gontserrat is used.
+$themeFontRoot = Join-Path $PSScriptRoot 'assets/fonts'
+if (Test-Path -LiteralPath $themeFontRoot) {
+  foreach ($themeFont in @(Get-ChildItem -LiteralPath $themeFontRoot -Filter '*.ttf' -File)) {
+    Copy-Item -LiteralPath $themeFont.FullName -Destination (Join-Path $packageDir ('resources/fonts/' + $themeFont.Name))
+    $packageFiles += 'resources/fonts/' + $themeFont.Name
+  }
+}
 New-Item -ItemType Directory -Force -Path (Join-Path $packageDir 'resources/ui') | Out-Null
 foreach ($uiFile in $uiFiles) {
   $destination = Join-Path $packageDir ('resources/ui/' + $uiFile.Name)

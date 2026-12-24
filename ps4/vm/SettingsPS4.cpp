@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0+
 // (AI-assisted) PS4SX2 settings pages, see SettingsPS4.h. Needs proper testing on the console.
 #include "SettingsPS4.h"
+#include "GameMenu.h"
+#include "MenuThemes.h"
 #include "SaveStateSlotsPS4.h"
 
 #include "GS/GS.h"
@@ -22,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 extern void ProbeLog(const char* format, ...);
@@ -136,7 +139,11 @@ namespace PS4Settings
 					false},
 				{"SYSTEM", "Fast boot", "Skips the PS2 BIOS start-up animation. Applies when the next game starts.",
 					"EmuCore", "EnableFastBoot", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
-				{"LIBRARY", "Cover style",
+				// (AI-assisted) MenuThemes.cpp; Classic is the menu as it was before.
+				{"LIBRARY", "Theme", "How the menu looks, in the library and during a game. Changes at once.",
+					"PS4SX2", "Theme", Kind::String,
+					{{0, "stage", "Stage"}, {1, "index", "Index"}, {2, "crossbar", "Crossbar"}, {3, "classic", "Classic"}}, true},
+				{nullptr, "Cover style",
 					"Covers in the game library: flat front covers, or 3D box covers where xlenore/ps2-covers has one "
 					"(flat otherwise). Missing covers are downloaded when the library is shown.",
 					"PS4SX2", "CoverStyle", Kind::Int, {{0, nullptr, "Flat"}, {1, nullptr, "3D"}}, true},
@@ -167,6 +174,63 @@ namespace PS4Settings
 					"PS4SX2", "VifDynarec", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, false},
 			};
 			return options;
+		}
+
+		// (AI-assisted) The themes explain each option in a sentence or two; Classic keeps the longer texts above.
+		std::string PlainDescription(const Option& option)
+		{
+			struct Text
+			{
+				const char* key;
+				const char* text;
+			};
+			static constexpr Text texts[] = {
+				{"EECycleRate", "How much work the emulated PS2 processor does per frame. Lower makes heavy games faster, but some games then run slow or break."},
+				{"EECycleSkip", "Stronger than the cycle rate, and more games misbehave with it."},
+				{"vu1Overflow", "None is faster in games with a lot of 3D geometry, such as God of War II. Some games then show broken shapes. Applies when a game starts."},
+				{"fastCDVD", "Shorter loading than a real PS2 drive. Some games hang with it."},
+				{"upscale_multiplier", "Sharper 3D for more work on the graphics chip. 3x is experimental and meant for the PS4 Pro."},
+				{"AspectRatio", "The shape of the picture on your TV. Auto follows the game and its widescreen patch."},
+				{"TVShader", "Makes the picture look like an old TV or a video tape."},
+				{"EnableWideScreenPatches", "Uses the widescreen patch for every game that has one. Set the aspect ratio to Auto or 16:9."},
+				{"EnableNoInterlacingPatches", "A sharper picture with less flicker, for every game that has the patch."},
+				{"accurate_blending_unit", "Higher fixes some see-through effects. Lower is faster in games such as Spider-Man 2."},
+				{"texture_preloading", "Full is usually fastest. The others use less graphics memory."},
+				{"filter", "How textures are smoothed. Bilinear (PS2) looks like the console."},
+				{"hw_mipmap", "Off can be faster in some games."},
+				{"HWDownloadMode", "The last three help a few games that read the picture back often, but can break effects."},
+				{"EnableFastBoot", "Skips the PS2 start-up animation when a game starts."},
+				{"CoverStyle", "Flat front covers, or 3D boxes where they exist. Missing covers are downloaded."},
+				{"PageSMC", "A speed-up. Turn it off if a game crashes. Applies when the next game starts."},
+				{"GSTuning", "Keeps this app's faster graphics settings. Applies when the next game starts."},
+				{"RecConstFast", "A speed-up. Turn it off if a game crashes. Applies when the next game starts."},
+				{"FastAudio", "Leaves more time for the game. Turn it off if sound crackles or goes missing. Applies when the next game starts."},
+				{"GSClearBlocks", "A speed-up for games such as Guitar Hero III. Applies when the next game starts."},
+				{"VifDynarec", "Helps games with a lot of 3D geometry. Turn it off if a game shows broken shapes. Applies when the next game starts."},
+			};
+			for (const Text& text : texts)
+			{
+				if (std::string_view(text.key) == option.key)
+					return text.text;
+			}
+			return option.description;
+		}
+		std::string PlainGroup(const std::string& group)
+		{
+			return group == "CPU AND SPEED" ? "Speed" :
+			       group == "GRAPHICS"      ? "Picture" :
+			       group == "SYSTEM"        ? "System" :
+			       group == "LIBRARY"       ? "Menu" :
+			       group == "EXPERIMENTAL"  ? "Experimental" :
+			       group == "PATCHES"       ? "Patches" :
+			       group == "SAVE STATES"   ? "Save states" :
+			                                  group;
+		}
+		std::string PlainLabel(std::string label) // "2x (~720p)" -> "2x (about 720p)"
+		{
+			if (const size_t at = label.find('~'); at != std::string::npos)
+				label.replace(at, 1, "about ");
+			return label;
 		}
 
 		// -1: not set in this file; -2: set, but to a value that is not in the list.
@@ -325,10 +389,12 @@ namespace PS4Settings
 		};
 		std::vector<PatchEntry> s_patches;
 		unsigned s_pending_delete_slot = 0; // X twice on a save state row deletes it
+		bool s_pending_action = false; // (AI-assisted) themes: Cross twice on "Reset all"
 
 		// Copied for the GS thread.
 		std::mutex s_snapshot_lock;
 		Snapshot s_snapshot;
+		std::shared_ptr<const PS4Theme::Settings> s_theme_view;
 
 		void ApplyGame(const char* what);
 
@@ -482,10 +548,80 @@ namespace PS4Settings
 				s_selected++;
 		}
 
+		// (AI-assisted) The same rows for the menu themes.
+		std::shared_ptr<const PS4Theme::Settings> BuildThemeView()
+		{
+			using Kind = PS4Theme::SettingRow::Kind;
+			if (s_scope == Scope::None)
+				return nullptr;
+			auto view = std::make_shared<PS4Theme::Settings>();
+			view->game = s_scope == Scope::Game;
+			view->running = s_game_running;
+			view->game_title = s_game_title;
+			view->status = s_status;
+			view->selected = s_selected;
+			view->rows.reserve(s_rows.size());
+			for (const Row& row : s_rows)
+			{
+				PS4Theme::SettingRow out;
+				out.label = row.label;
+				out.value = row.value;
+				out.description = row.description;
+				out.changed = row.overridden;
+				if (row.header)
+				{
+					out.kind = Kind::Header;
+					out.label = PlainGroup(row.label);
+				}
+				else if (row.action)
+				{
+					out.kind = Kind::Action;
+					out.label = view->game ? "Clear all settings for this game" : "Reset all settings";
+					out.description = view->game ? "The settings for all games apply again. Press Cross twice." :
+					                               "Every setting goes back to how PS4SX2 came. Press Cross twice.";
+				}
+				else if (row.patch >= 0)
+				{
+					out.kind = Kind::Patch;
+					out.choices = {"Off", "On"};
+					out.choice = row.value == "On" ? 1 : 0;
+					out.default_choice = PatchGlobalSwitch(s_patches[static_cast<size_t>(row.patch)]) ? 1 : 0;
+				}
+				else if (row.state_slot != 0)
+				{
+					out.kind = Kind::SaveState;
+					out.label = "Slot " + std::to_string(row.state_slot);
+					out.description = "Press Cross twice to delete this slot and its backup.";
+				}
+				else
+				{
+					const Option& option = Options()[static_cast<size_t>(row.option)];
+					const int base = BaseIndex(option);
+					const int own = view->game && s_game_ini ? ReadIndex(option, *s_game_ini) : -1;
+					const int index = own != -1 ? own : base;
+					out.description = PlainDescription(option);
+					for (const Choice& choice : option.choices)
+						out.choices.push_back(PlainLabel(choice.label));
+					out.choice = std::max(index, -1);
+					out.value = PlainLabel(IndexLabel(option, index));
+					// One game follows the setting for all games; those follow the port's own defaults.
+					out.default_choice = view->game ? std::max(base, -1) :
+					                     static_cast<size_t>(row.option) < s_defaults.size() ? std::max(s_defaults[static_cast<size_t>(row.option)], -1) :
+					                                                                           -1;
+					if (!view->game)
+						out.changed = out.choice != out.default_choice;
+				}
+				view->rows.push_back(std::move(out));
+			}
+			return view;
+		}
+
 		void Publish()
 		{
+			auto theme_view = BuildThemeView();
 			{
 				std::lock_guard<std::mutex> lock(s_snapshot_lock);
+				s_theme_view = std::move(theme_view);
 				s_snapshot.visible = (s_scope != Scope::None);
 				if (s_snapshot.visible)
 				{
@@ -576,6 +712,10 @@ namespace PS4Settings
 				WriteBase(option, index);
 				ProbeLog("Settings: %s = %s (settings.ini)\n", option.label, option.choices[index].label);
 				SaveGlobal(option.label);
+				// These two do not wait for a game.
+				const std::string_view key = option.key;
+				if ((key == "Theme" || key == "CoverStyle") && s_status.rfind("Could not", 0) != 0)
+					s_status = std::string(option.label) + ": " + option.choices[static_cast<size_t>(index)].label;
 			}
 			else
 			{
@@ -765,6 +905,40 @@ namespace PS4Settings
 			return false;
 
 		const auto selectable = [](size_t index) { return !s_rows[index].header; };
+		if (input == Input::Next)
+		{
+			// (AI-assisted) Themes: Cross goes to the next value (after the last one the first again); on the
+			// other rows it means the same as in Classic, but resetting everything asks first.
+			const Row& row = s_rows[s_selected];
+			if (row.action && !s_pending_action)
+			{
+				s_pending_action = true;
+				s_status = s_scope == Scope::Global ? "Press Cross again to reset all settings." :
+				                                      "Press Cross again to clear all settings for this game.";
+				Publish();
+				return true;
+			}
+			if (row.option >= 0)
+			{
+				const Option& option = Options()[static_cast<size_t>(row.option)];
+				int index = s_scope == Scope::Game && s_game_ini ? ReadIndex(option, *s_game_ini) : -1;
+				if (index < 0)
+					index = BaseIndex(option);
+				const int last = static_cast<int>(option.choices.size()) - 1;
+				ChangeOption(static_cast<size_t>(row.option), index >= last ? -last : 1);
+				BuildRows();
+				Publish();
+				return true;
+			}
+			input = row.patch >= 0 ? Input::Right : Input::Confirm;
+		}
+		else if (input == Input::Reset)
+		{
+			if (s_rows[s_selected].option < 0 && s_rows[s_selected].patch < 0)
+				return true;
+			input = Input::Confirm;
+		}
+		s_pending_action = false;
 		if (input != Input::Confirm)
 			s_pending_delete_slot = 0;
 		switch (input)
@@ -793,6 +967,29 @@ namespace PS4Settings
 						break;
 					}
 				}
+				break;
+
+			case Input::NextGroup:
+			case Input::PreviousGroup:
+			{
+				// The first row of each group, going round.
+				std::vector<size_t> starts;
+				for (size_t i = 0; i + 1 < s_rows.size(); i++)
+				{
+					if (s_rows[i].header && selectable(i + 1))
+						starts.push_back(i + 1);
+				}
+				if (starts.empty())
+					break;
+				size_t group = 0;
+				while (group + 1 < starts.size() && starts[group + 1] <= s_selected)
+					group++;
+				s_selected = starts[(group + (input == Input::NextGroup ? 1 : starts.size() - 1)) % starts.size()];
+				break;
+			}
+
+			case Input::Next: // became one of the others above
+			case Input::Reset:
 				break;
 
 			case Input::Left:
@@ -828,7 +1025,7 @@ namespace PS4Settings
 					}
 					else
 					{
-						s_status = "Press X again to delete save state slot " + std::to_string(slot) + ".";
+						s_status = "Press Cross again to delete save state slot " + std::to_string(slot) + ".";
 						s_pending_delete_slot = slot;
 						Publish();
 						return true;
@@ -847,8 +1044,18 @@ namespace PS4Settings
 		return true;
 	}
 
+	bool IsActionSelected() { return s_scope != Scope::None && s_selected < s_rows.size() && s_rows[s_selected].action; }
+
+	std::shared_ptr<const PS4Theme::Settings> ThemeView()
+	{
+		std::lock_guard<std::mutex> lock(s_snapshot_lock);
+		return s_theme_view;
+	}
+
 	bool Render()
 	{
+		if (PS4GameMenu::ThemeOnScreen())
+			return false; // the theme draws ThemeView()
 		std::lock_guard<std::mutex> lock(s_snapshot_lock);
 		const Snapshot& snap = s_snapshot;
 		if (!snap.visible || snap.rows.empty())

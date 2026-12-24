@@ -52,6 +52,18 @@ namespace PS4Smb
 	// serial and title from the name). For recently played network games before the share is read.
 	Game GameFromPath(const std::string& path);
 
+	// (AI-assisted) Artwork for the menu themes: a small file from the ART folder beside DVD and CD (OPL layout).
+	// Keeps one connection open between calls, for one worker thread only (MenuArtPS4.cpp).
+	enum class ArtFile
+	{
+		Found,
+		Missing,
+		Unavailable, // no share configured, or it does not answer now
+	};
+	inline constexpr unsigned long long MaxArtFileSize = 8 * 1024 * 1024;
+	ArtFile ReadArtFile(const std::string& name, std::vector<unsigned char>& data);
+	void CloseArtSession();
+
 	// For InputIsoFile: a reader for smb:// paths.
 	std::unique_ptr<ThreadedFileReader> CreateFileReader();
 } // namespace PS4Smb

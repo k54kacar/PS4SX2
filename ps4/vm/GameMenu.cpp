@@ -2,12 +2,16 @@
 // (AI-assisted) Uses the same Vulkan/ImGui presentation as the in-game HUD.
 #include "GameMenu.h"
 #include "Achievements.h"
+#include "Config.h"
 #include "Host.h"
 #include "InGameMenuState.h"
+#include "MenuArtPS4.h"
+#include "MenuThemes.h"
 #include "PhysicalDisc.h"
 #include "CoverDownload.h"
 #include "DiscCopyPS4.h"
 #include "ReleaseCheck.h"
+#include "SaveStateSlotsPS4.h"
 #include "SettingsPS4.h"
 #include "SmbPS4.h"
 #include "ps4/core/ThreadAffinityPS4.h"
@@ -36,8 +40,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cfloat>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <dirent.h>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <pthread.h>
@@ -58,6 +65,8 @@ namespace PS4GameMenu
 		constexpr const char* RecentFile = "/data/PS4SX2/recent.txt";
 		// (AI-assisted) The page a game was started from, and its path, so the menu reopens there after the game.
 		constexpr const char* LaunchPageFile = "/data/PS4SX2/menu-return.txt";
+		// (AI-assisted) "<unix time>|<path>" for every started game, newest first.
+		constexpr const char* LastPlayedFile = "/data/PS4SX2/last-played.txt";
 		// (AI-assisted) A physical disc in Recent/Favorites: "disc:<SERIAL>|<title>" (no file path to point at).
 		constexpr const char* DiscEntryPrefix = "disc:";
 		bool IsDiscEntry(const std::string& path) { return path.rfind(DiscEntryPrefix, 0) == 0; }
@@ -83,8 +92,17 @@ namespace PS4GameMenu
 			Recent,
 			Favorites,
 			Settings,
+			Local,   // (AI-assisted) games on this PS4; only in themes that show it
+			Network, // (AI-assisted) games on the share; only in themes that show it
 		};
-		constexpr unsigned ViewCount = 5;
+		constexpr unsigned ViewCount = 5; // pages of the Classic menu
+		static_assert(static_cast<unsigned>(LibraryView::Library) == static_cast<unsigned>(PS4Theme::Page::Library) &&
+					  static_cast<unsigned>(LibraryView::Disc) == static_cast<unsigned>(PS4Theme::Page::Disc) &&
+					  static_cast<unsigned>(LibraryView::Recent) == static_cast<unsigned>(PS4Theme::Page::Recent) &&
+					  static_cast<unsigned>(LibraryView::Favorites) == static_cast<unsigned>(PS4Theme::Page::Favorites) &&
+					  static_cast<unsigned>(LibraryView::Settings) == static_cast<unsigned>(PS4Theme::Page::Settings) &&
+					  static_cast<unsigned>(LibraryView::Local) == static_cast<unsigned>(PS4Theme::Page::Local) &&
+					  static_cast<unsigned>(LibraryView::Network) == static_cast<unsigned>(PS4Theme::Page::Network));
 		struct CoverImage
 		{
 			std::string path;
@@ -103,6 +121,7 @@ namespace PS4GameMenu
 			bool network = false; // (AI-assisted) game on the SMB share (smb:// path)
 			bool cover_tried = false; // (AI-assisted) a download for this entry already ran this session
 			u32 crc = 0; // (AI-assisted) ELF CRC from the image (game settings file name); 0 = not read yet
+			u64 size = 0; // (AI-assisted) bytes, 0 = unknown
 		};
 		struct CoverTexture
 		{
@@ -227,6 +246,35 @@ namespace PS4GameMenu
 		std::vector<CoverTexture> s_cover_textures;
 		std::vector<UiImage> s_ui_images;
 
+		// --- (AI-assisted) Menu themes ------------------------------------------------------------
+		// CPU thread.
+		PS4Theme::Id s_theme = PS4Theme::Id::Classic;
+		bool s_covers_by_path = false; // covers are only looked up; the theme's worker loads them when they are shown
+		PS4Theme::Launcher s_launcher; // what the next frame shows; Present fills in the rest
+		PS4Theme::Game s_launched;     // the started game, for the loading screen and the pause menu
+		unsigned s_continue_slot = 0;
+		std::string s_continue_text;
+		std::array<std::string, 5> s_in_game_slots;
+		bool s_in_game_shown = false;
+		bool s_time_zone_known = false;
+		int s_time_zone_minutes = 0;
+		struct SavedState
+		{
+			unsigned slot;
+			u32 crc;
+			long long when;
+		};
+		std::map<std::string, std::vector<SavedState>> s_saved_states; // by serial, newest first
+		std::map<std::string, unsigned> s_own_settings;                // by serial
+		std::vector<std::pair<std::string, long long>> s_last_played;  // by path
+		// GS thread.
+		PS4Theme::Id s_gs_theme = PS4Theme::Id::Classic;
+		PS4Theme::Launcher s_gs_launcher;
+		PS4Theme::Pause s_gs_pause;
+		PS4Theme::Loading s_gs_loading;
+		bool s_gs_time_set = false;
+		std::atomic<bool> s_gs_animating{false};
+
 		std::shared_ptr<CoverImage> LoadImageFile(const std::string& image_path, const char* kind, bool log_success = true)
 		{
 			int width = 0, height = 0, channels = 0;
@@ -249,6 +297,15 @@ namespace PS4GameMenu
 			return cover;
 		}
 
+		std::shared_ptr<CoverImage> OpenCover(const std::string& image_path, const char* kind)
+		{
+			if (!s_covers_by_path)
+				return LoadImageFile(image_path, kind);
+			auto cover = std::make_shared<CoverImage>();
+			cover->path = image_path;
+			return cover;
+		}
+
 		std::shared_ptr<CoverImage> LoadCover(const std::string& name)
 		{
 			const size_t dot = name.find_last_of('.');
@@ -260,7 +317,7 @@ namespace PS4GameMenu
 				const std::string candidate = std::string(Cover3DCacheDirectory) + "/" + stem + ".png";
 				struct stat info{};
 				if (stat(candidate.c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0)
-					return LoadImageFile(candidate, "3D cover");
+					return OpenCover(candidate, "3D cover");
 			}
 			const char* const extensions[] = {".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"};
 			for (const char* extension : extensions)
@@ -268,7 +325,7 @@ namespace PS4GameMenu
 				const std::string candidate = std::string(CoversDirectory) + "/" + stem + extension;
 				struct stat info{};
 				if (stat(candidate.c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0)
-					return LoadImageFile(candidate, "cover");
+					return OpenCover(candidate, "cover");
 			}
 			return {};
 		}
@@ -377,7 +434,7 @@ namespace PS4GameMenu
 
 		ImTextureData* GetCoverTexture(const std::shared_ptr<CoverImage>& source)
 		{
-			if (!source)
+			if (!source || source->pixels.empty())
 				return nullptr;
 			for (const CoverTexture& cover : s_cover_textures)
 			{
@@ -418,6 +475,7 @@ namespace PS4GameMenu
 					if (stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0)
 					{
 						Item item{name.substr(0, dot), path, LoadCover(name), false, {}};
+						item.size = static_cast<u64>(info.st_size);
 						ReadImageInfo(item);
 						if (!item.cover && !item.serial.empty())
 							item.cover = LoadCover(item.serial + ".iso");
@@ -484,9 +542,156 @@ namespace PS4GameMenu
 			return item;
 		}
 
+		// --- (AI-assisted) What the themes show about a game ---------------------------------------
+		// Reads the save states, the games' own settings and when each game was last played.
+		void LoadPlayerData()
+		{
+			s_saved_states.clear();
+			s_own_settings.clear();
+			s_last_played.clear();
+			if (DIR* dir = opendir(EmuFolders::Savestates.c_str()))
+			{
+				while (const dirent* entry = readdir(dir))
+				{
+					// "<SERIAL> (<CRC, 8 digits>).<slot, 2 digits>.p2s"
+					const std::string name = entry->d_name;
+					const size_t bracket = name.rfind(" (");
+					if (bracket == std::string::npos || bracket == 0 || name.size() != bracket + 18 ||
+						name.compare(bracket + 10, 2, ").") != 0 || name.compare(bracket + 14, 4, ".p2s") != 0)
+						continue;
+					const unsigned slot = static_cast<unsigned>(std::strtoul(name.substr(bracket + 12, 2).c_str(), nullptr, 10));
+					struct stat info{};
+					if (slot < 1 || slot > SaveStateSlots || stat((EmuFolders::Savestates + "/" + name).c_str(), &info) != 0 || info.st_size <= 0)
+						continue;
+					const u32 crc = static_cast<u32>(std::strtoul(name.substr(bracket + 2, 8).c_str(), nullptr, 16));
+					s_saved_states[name.substr(0, bracket)].push_back({slot, crc, static_cast<long long>(info.st_mtime)});
+				}
+				closedir(dir);
+			}
+			for (auto& [serial, states] : s_saved_states)
+				std::sort(states.begin(), states.end(), [](const SavedState& a, const SavedState& b) { return a.when > b.when; });
+			if (DIR* dir = opendir(EmuFolders::GameSettings.c_str()))
+			{
+				while (const dirent* entry = readdir(dir))
+				{
+					// "<SERIAL>_<CRC, 8 digits>.ini": one line per setting
+					const std::string name = entry->d_name;
+					if (name.size() < 14 || name[name.size() - 13] != '_' || name.compare(name.size() - 4, 4, ".ini") != 0)
+						continue;
+					FILE* file = std::fopen((EmuFolders::GameSettings + "/" + name).c_str(), "rb");
+					if (!file)
+						continue;
+					unsigned count = 0;
+					char line[512];
+					while (std::fgets(line, sizeof(line), file))
+						count += line[0] != ';' && line[0] != '#' && line[0] != '[' && std::strchr(line, '=') ? 1 : 0;
+					std::fclose(file);
+					s_own_settings[name.substr(0, name.size() - 13)] = count;
+				}
+				closedir(dir);
+			}
+			for (const std::string& line : LoadPathList(LastPlayedFile))
+			{
+				const size_t bar = line.find('|');
+				if (bar != std::string::npos && bar + 1 < line.size())
+					s_last_played.emplace_back(line.substr(bar + 1), std::strtoll(line.c_str(), nullptr, 10));
+			}
+		}
+
+		// The name a game has in recent.txt.
+		std::string RecentName(const Item& item)
+		{
+			return item.path == PS4Disc::DevicePath ? MakeDiscEntry(item.serial, item.name) : item.path;
+		}
+
+		void SaveLastPlayed(const Item& item)
+		{
+			const std::string name = RecentName(item);
+			s_last_played.erase(std::remove_if(s_last_played.begin(), s_last_played.end(),
+									[&](const auto& entry) { return entry.first == name; }), s_last_played.end());
+			s_last_played.insert(s_last_played.begin(), {name, static_cast<long long>(std::time(nullptr))});
+			if (s_last_played.size() > 200)
+				s_last_played.resize(200);
+			std::vector<std::string> lines;
+			for (const auto& [path, when] : s_last_played)
+				lines.push_back(std::to_string(when) + "|" + path);
+			if (!SavePathList(LastPlayedFile, lines))
+				ProbeLog("Game menu: could not save the last played times\n");
+		}
+
+		PS4Theme::Game ToThemeGame(const Item& item)
+		{
+			PS4Theme::Game game;
+			game.title = item.name;
+			game.serial = item.serial;
+			game.path = item.path;
+			if (item.path.empty())
+				return game; // a message
+			if (item.cover)
+			{
+				game.cover = item.cover->path;
+				game.cover_3d = IsCover3D(item.cover);
+			}
+			game.favorite = item.favorite;
+			game.network = item.network;
+			game.disc = item.path == PS4Disc::DevicePath || IsDiscEntry(item.path);
+			if (item.size > 0)
+			{
+				char text[32];
+				const double megabytes = static_cast<double>(item.size) / (1024.0 * 1024.0);
+				std::snprintf(text, sizeof(text), megabytes >= 1000.0 ? "%.1f GB" : "%.0f MB",
+					megabytes >= 1000.0 ? megabytes / 1024.0 : megabytes);
+				game.size = text;
+			}
+			const std::string name = RecentName(item);
+			const auto played = std::find_if(s_last_played.begin(), s_last_played.end(), [&](const auto& entry) { return entry.first == name; });
+			if (played != s_last_played.end())
+				game.last = PS4SaveStates::TimeAgo(played->second);
+			if (item.serial.empty() || item.platform == GamePlatform::PS1)
+				return game;
+			if (const auto states = s_saved_states.find(item.serial); states != s_saved_states.end())
+			{
+				for (const SavedState& state : states->second)
+				{
+					if (item.crc == 0 || state.crc == item.crc)
+						game.saves.push_back({state.slot, PS4SaveStates::TimeAgo(state.when)});
+				}
+			}
+			if (const auto own = s_own_settings.find(item.serial); own != s_own_settings.end())
+				game.own_settings = own->second;
+			return game;
+		}
+
+		void ReadTimeZone()
+		{
+			// SystemService parameters: 4 = time zone in minutes, 5 = summer time.
+			int32_t zone = 0, summer = 0;
+			const int32_t zone_result = sceSystemServiceParamGetInt(4, &zone);
+			const int32_t summer_result = sceSystemServiceParamGetInt(5, &summer);
+			s_time_zone_known = zone_result == 0 && zone >= -24 * 60 && zone <= 24 * 60;
+			s_time_zone_minutes = zone + (summer_result == 0 && summer == 1 ? 60 : 0);
+			ProbeLog("Game menu: time zone result=%#x/%#x minutes=%d summer=%d\n", zone_result, summer_result, zone, summer);
+		}
+		int LocalMinutes()
+		{
+			if (!s_time_zone_known)
+				return -1;
+			const long long minutes = static_cast<long long>(std::time(nullptr)) / 60 + s_time_zone_minutes;
+			return static_cast<int>((minutes % 1440 + 1440) % 1440);
+		}
+
+		PS4Theme::Id ReadTheme()
+		{
+			return PS4Theme::FromName(Host::GetBaseStringSettingValue("PS4SX2", "Theme", PS4Theme::DefaultName));
+		}
+
 		std::vector<Item> BuildView(const std::vector<Item>& library, LibraryView view,
 			const std::vector<std::string>& favorites, const std::vector<std::string>& recent)
 		{
+			s_launcher.library_count = library.size();
+			s_launcher.favorite_count = static_cast<size_t>(std::count_if(favorites.begin(), favorites.end(), [&](const std::string& path) {
+				return IsDiscEntry(path) || std::any_of(library.begin(), library.end(), [&](const Item& item) { return item.path == path; });
+			}));
 			std::vector<Item> items;
 			if (view == LibraryView::Disc)
 			{
@@ -508,6 +713,16 @@ namespace PS4GameMenu
 						items.push_back(*found);
 						items.back().favorite = ContainsPath(favorites, path);
 					}
+				}
+			}
+			else if (view == LibraryView::Local || view == LibraryView::Network)
+			{
+				for (const Item& item : library)
+				{
+					if (item.network != (view == LibraryView::Network))
+						continue;
+					items.push_back(item);
+					items.back().favorite = ContainsPath(favorites, item.path);
 				}
 			}
 			else if (view == LibraryView::Library || view == LibraryView::Favorites)
@@ -544,6 +759,15 @@ namespace PS4GameMenu
 
 		void Publish(const std::vector<Item>& items, LibraryView view)
 		{
+			s_launcher.page = static_cast<PS4Theme::Page>(view);
+			if (s_theme != PS4Theme::Id::Classic)
+			{
+				auto games = std::make_shared<PS4Theme::Games>();
+				games->reserve(items.size());
+				for (const Item& item : items)
+					games->push_back(ToThemeGame(item));
+				s_launcher.games = std::move(games);
+			}
 			MTGS::RunOnGSThread([items, view]() {
 				ClearCoverTextures();
 				s_items = items;
@@ -558,7 +782,30 @@ namespace PS4GameMenu
 		void Present(size_t selected, const std::string& status, bool connected, bool sidebar_focused,
 			bool exit_dialog_visible, bool exit_confirm)
 		{
+			if (s_theme != PS4Theme::Id::Classic)
+			{
+				PS4Theme::Launcher frame = s_launcher;
+				frame.theme = s_theme;
+				frame.selected = selected;
+				frame.status = status.substr(std::min(status.find_first_not_of(' '), status.size()));
+				frame.busy = status.size() > 3 && status.compare(status.size() - 3, 3, "...") == 0;
+				frame.connected = connected;
+				frame.exit_dialog = exit_dialog_visible;
+				frame.exit_confirm = exit_confirm;
+				frame.copying = frame.page == PS4Theme::Page::Disc && s_disc_copy_active.load(std::memory_order_relaxed);
+				frame.copy_progress = static_cast<float>(s_disc_copy_permille.load(std::memory_order_relaxed)) / 1000.0f;
+				frame.minutes = LocalMinutes();
+				frame.settings = PS4Settings::ThemeView();
+				MTGS::RunOnGSThread([frame]() {
+					s_gs_theme = frame.theme;
+					s_gs_launcher = frame;
+					GSPresentCurrentFrame();
+				});
+				MTGS::WaitGS(false);
+				return;
+			}
 			MTGS::RunOnGSThread([selected, status, connected, sidebar_focused, exit_dialog_visible, exit_confirm]() {
+				s_gs_theme = PS4Theme::Id::Classic;
 				s_connected = connected;
 				s_sidebar_focused = sidebar_focused;
 				s_exit_dialog_visible = exit_dialog_visible;
@@ -796,10 +1043,31 @@ namespace PS4GameMenu
 		std::string s_selected_serial;
 	}
 	const std::string& SelectedSerial() { return s_selected_serial; }
+	unsigned ContinueSlot() { return s_continue_slot; }
+	const std::string& ContinueText() { return s_continue_text; }
+
+	namespace
+	{
+		// (AI-assisted) D-pad or left stick; up and down go first, as in most menus.
+		u32 ReadNavigation(const OrbisPadData& data, bool connected)
+		{
+			if (!connected)
+				return 0;
+			constexpr u32 directions[] = {ORBIS_PAD_BUTTON_UP, ORBIS_PAD_BUTTON_DOWN, ORBIS_PAD_BUTTON_LEFT, ORBIS_PAD_BUTTON_RIGHT};
+			for (const u32 direction : directions)
+			{
+				if (data.buttons & direction)
+					return direction;
+			}
+			return data.leftStick.y < 72 ? directions[0] : data.leftStick.y > 184 ? directions[1] :
+			       data.leftStick.x < 72 ? directions[2] : data.leftStick.x > 184 ? directions[3] : 0;
+		}
+	} // namespace
 
 	bool Select(int& pad, std::string& path, GamePlatform& platform)
 	{
 		s_selected_serial.clear();
+		s_continue_slot = 0;
 		platform = GamePlatform::Unknown;
 		ProbeLog("STAGE: Game menu\n");
 		if (!MTGS::WaitForOpen())
@@ -818,6 +1086,13 @@ namespace PS4GameMenu
 		// launcher remains usable while DNS/HTTPS is in progress.
 		PS4Release::Start();
 		s_cover_style_3d = ReadCoverStyle3D();
+		s_theme = ReadTheme();
+		s_covers_by_path = s_theme != PS4Theme::Id::Classic;
+		s_launcher = {};
+		ProbeLog("Game menu: theme %s\n", PS4Theme::Name(s_theme));
+		PS4Theme::SetArtSource(&PS4MenuArt::Source()); // the GS thread is idle here and only uses it with a theme
+		ReadTimeZone();
+		LoadPlayerData();
 		auto library = Scan();
 		// (AI-assisted) Games on the SMB share join the library when the background listing finishes.
 		std::vector<PS4Smb::Game> network_games;
@@ -833,6 +1108,7 @@ namespace PS4GameMenu
 				item.serial = game.serial;
 				item.platform = GamePlatform::PS2;
 				item.network = true;
+				item.size = game.size;
 				item.cover = LoadCover(game.file);
 				if (!item.cover)
 					item.cover = LoadCover(game.title + ".iso");
@@ -878,7 +1154,7 @@ namespace PS4GameMenu
 		OrbisPadData initial{};
 		u32 previous = pad >= 0 && scePadReadState(pad, &initial) == 0 ? initial.buttons : 0;
 		Common::Timer timer;
-		double next_repeat = 0.0, next_pad_open = 0.0;
+		double next_repeat = 0.0, next_pad_open = 0.0, held_since = 0.0;
 		u32 held_direction = 0;
 		bool start = false;
 		bool sidebar_focused = false;
@@ -894,6 +1170,8 @@ namespace PS4GameMenu
 		std::string boot_disc_serial, boot_disc_title; // (AI-assisted) a disc started from Recent/Favorites: the one to insert
 		LibraryView launch_view = LibraryView::Recent; // (AI-assisted) where X was pressed, saved for the return
 		std::string launch_path;
+		bool continue_wanted = false;       // (AI-assisted) themes: Cross goes on from the newest save state
+		std::string remembered[PS4Theme::PageCount]; // (AI-assisted) themes: the chosen game of each page
 		// (AI-assisted) Square on the Disc page copies the DVD to /data/PS4SX2/games; the job owns the
 		// reader meanwhile, and the Disc page keeps showing the disc being copied.
 		PS4DiscCopy::Job disc_copy;
@@ -929,9 +1207,19 @@ namespace PS4GameMenu
 		};
 		const auto set_view = [&](LibraryView next) {
 			boot_disc_when_ready = false;
+			if (selected < items.size() && !items[selected].path.empty())
+				remembered[static_cast<unsigned>(view)] = items[selected].path;
 			view = next;
 			items = BuildView(library, view, favorites, recent);
 			selected = 0;
+			if (s_theme != PS4Theme::Id::Classic)
+			{
+				s_launcher.settings_inside = false;
+				const auto last = std::find_if(items.begin(), items.end(),
+					[&](const Item& item) { return !item.path.empty() && item.path == remembered[static_cast<unsigned>(view)]; });
+				if (last != items.end())
+					selected = static_cast<size_t>(last - items.begin());
+			}
 			Publish(items, view);
 			status.clear();
 			if (view == LibraryView::Disc)
@@ -945,7 +1233,7 @@ namespace PS4GameMenu
 				else if (!disc_probe.active) probe_disc(false);
 				else status = "Checking physical DVD...";
 			}
-			else if (view == LibraryView::Library && !network_requested)
+			else if ((view == LibraryView::Library || view == LibraryView::Network) && !network_requested)
 			{
 				network_requested = true;
 				struct stat config{};
@@ -961,6 +1249,14 @@ namespace PS4GameMenu
 		};
 		// (AI-assisted) L1/R1: previous/next page from anywhere in the menu, landing in its content.
 		const auto cycle_view = [&](bool forward) {
+			if (s_theme != PS4Theme::Id::Classic)
+			{
+				const auto next = static_cast<LibraryView>(PS4Theme::StepPage(s_theme, static_cast<PS4Theme::Page>(view), forward ? 1 : -1));
+				if (next != view)
+					set_view(next);
+				sidebar_focused = false;
+				return;
+			}
 			const unsigned current = static_cast<unsigned>(view);
 			set_view(static_cast<LibraryView>(forward ? (current + 1) % ViewCount : (current + ViewCount - 1) % ViewCount));
 			sidebar_focused = false;
@@ -968,9 +1264,13 @@ namespace PS4GameMenu
 		// After the settings panel closes: a changed cover style reloads the library's covers.
 		const auto settings_closed = [&]() {
 			const bool three_d = ReadCoverStyle3D();
-			if (three_d != s_cover_style_3d)
+			// (AI-assisted) Classic keeps every cover in memory, the themes only the ones on screen.
+			const bool by_path = s_theme != PS4Theme::Id::Classic;
+			LoadPlayerData();
+			if (three_d != s_cover_style_3d || by_path != s_covers_by_path)
 			{
 				s_cover_style_3d = three_d;
+				s_covers_by_path = by_path;
 				ProbeLog("Game menu: cover style %s\n", three_d ? "3D" : "flat");
 				library = Scan();
 				append_network_games();
@@ -979,6 +1279,28 @@ namespace PS4GameMenu
 				library_cover_index = 0;
 				pump_library_cover();
 			}
+		};
+		// (AI-assisted) Settings > Theme: the new look takes over with the next frame.
+		const auto apply_theme = [&]() {
+			const PS4Theme::Id next = ReadTheme();
+			if (next == s_theme)
+				return;
+			s_theme = next;
+			ProbeLog("Game menu: theme %s\n", PS4Theme::Name(next));
+			sidebar_focused = false;
+			s_launcher.settings_inside = true; // Crossbar: still changing this value
+			Publish(items, view);
+		};
+		// (AI-assisted) Themes: one step when a direction is pressed, then faster the longer it is held.
+		const auto repeat = [&](u32 navigation, double now) {
+			const bool fresh = navigation != held_direction;
+			if (fresh)
+				held_since = now;
+			held_direction = navigation;
+			if (navigation == 0 || (!fresh && now < next_repeat))
+				return false;
+			next_repeat = now + (fresh ? 0.35 : now - held_since > 1.6 ? 0.05 : 0.10);
+			return true;
 		};
 		// Library refreshes now begin a serialized cover queue. The UI remains
 		// responsive while each native HTTPS request completes in its own thread.
@@ -994,8 +1316,9 @@ namespace PS4GameMenu
 				std::fclose(file);
 				ProbeLog("Game menu: returning to page %u (%s)\n", saved_view, saved_path);
 			}
-			if (saved_view < ViewCount && static_cast<LibraryView>(saved_view) != LibraryView::Settings &&
-				static_cast<LibraryView>(saved_view) != view)
+			if ((s_theme == PS4Theme::Id::Classic ? saved_view < ViewCount : saved_view < PS4Theme::PageCount &&
+					PS4Theme::HasPage(s_theme, static_cast<PS4Theme::Page>(saved_view))) &&
+				static_cast<LibraryView>(saved_view) != LibraryView::Settings && static_cast<LibraryView>(saved_view) != view)
 				set_view(static_cast<LibraryView>(saved_view));
 			if (saved_path[0] != '\0')
 			{
@@ -1009,6 +1332,12 @@ namespace PS4GameMenu
 		}
 		for (;;)
 		{
+			const bool themed = s_theme != PS4Theme::Id::Classic;
+			Common::Timer frame_timer;
+			// (AI-assisted) The themes move: a frame waits for the screen by itself, so only rest briefly.
+			const auto rest = [&]() {
+				Threading::Sleep(themed ? std::clamp(12 - static_cast<int>(frame_timer.GetTimeMilliseconds()), 1, 12) : 16);
+			};
 			// (AI-assisted) RetroAchievements: finish the token login while the menu is open (shows the
 			// login notification here instead of only after a game starts). Nothing happens when it is off.
 			Achievements::IdleUpdate();
@@ -1019,6 +1348,12 @@ namespace PS4GameMenu
 				if (network.enabled)
 				{
 					network_games = network.games;
+					if (network.error.empty())
+					{
+						// (AI-assisted) From now on the themes may fetch backgrounds and screenshots there too.
+						PS4MenuArt::AllowShare(true);
+						MTGS::RunOnGSThread([]() { PS4Theme::RetryMissingArt(); });
+					}
 					network_status = network.error.empty() ?
 					                     "Network: " + std::to_string(network_games.size()) + " game(s) on " + network.location :
 					                     "Network " + network.location + ": " + network.error;
@@ -1032,10 +1367,12 @@ namespace PS4GameMenu
 					selected = old_item == items.end() ? std::min(selected, items.size() - 1) : static_cast<size_t>(old_item - items.begin());
 					Publish(items, view);
 					pump_library_cover();
-					if (view == LibraryView::Library && (status.empty() || status == "Reading the network share..."))
+					if ((view == LibraryView::Library || view == LibraryView::Network) && (status.empty() || status == "Reading the network share..."))
 						status = network_status;
 					ProbeLog("Game menu: %s\n", network_status.c_str());
 				}
+				else if (status == "Reading the network share...")
+					status.clear(); // switched off in smb.ini
 			}
 			if (library_cover.Collect())
 			{
@@ -1077,11 +1414,14 @@ namespace PS4GameMenu
 					if ((!cover || (s_cover_style_3d && !IsCover3D(cover))) && !boot_disc_when_ready && !disc_cover.Active())
 						disc_cover.Start(disc.serial, {}, GamePlatform::PS2, s_cover_style_3d);
 					items = {{title, PS4Disc::DevicePath, std::move(cover), false}};
-					status = disc.serial + (disc.dual_type ? " | Dual-layer DVD | Press X to start." : " | DVD | Press X to start.");
+					items[0].serial = disc.serial;
+					items[0].platform = GamePlatform::PS2;
+					items[0].size = static_cast<u64>(disc.sectors) * 2048;
+					status = themed ? "" : disc.serial + (disc.dual_type ? " | Dual-layer DVD | Press X to start." : " | DVD | Press X to start.");
 					if (boot_disc_when_ready && !boot_disc_serial.empty() && disc.serial != boot_disc_serial)
 					{
 						// (AI-assisted) Started from Recent/Favorites, but another disc is in the drive.
-						status = "Insert " + boot_disc_title + " (" + boot_disc_serial + ") and press X again. In the drive: " + title + ".";
+						status = "Insert " + boot_disc_title + " (" + boot_disc_serial + ") and press Cross again. In the drive: " + title + ".";
 						disc_status = status;
 						boot_disc_when_ready = false;
 						boot_disc_serial.clear();
@@ -1179,6 +1519,67 @@ namespace PS4GameMenu
 			const u32 buttons = connected ? data.buttons : 0;
 			const u32 pressed = buttons & ~previous;
 			previous = buttons;
+			if (themed && PS4Settings::IsOpen())
+			{
+				// (AI-assisted) A settings page in a theme. Crossbar's own page has two levels: the row of
+				// categories stays reachable with Left/Right until Cross opens the chosen setting.
+				const bool game_page = PS4Settings::IsGameOpen();
+				const bool categories = s_theme == PS4Theme::Id::Crossbar && !game_page && !s_launcher.settings_inside;
+				const u32 navigation = ReadNavigation(data, connected);
+				const bool step = repeat(navigation, now);
+				int page_step = 0;
+				if (!game_page && (pressed & (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_R1)))
+					page_step = pressed & ORBIS_PAD_BUTTON_R1 ? 1 : -1;
+				else if (categories && step && (navigation == ORBIS_PAD_BUTTON_LEFT || navigation == ORBIS_PAD_BUTTON_RIGHT))
+					page_step = navigation == ORBIS_PAD_BUTTON_RIGHT ? 1 : -1;
+				const LibraryView home = static_cast<LibraryView>(PS4Theme::Home(s_theme));
+				if (page_step != 0)
+				{
+					const auto next = static_cast<LibraryView>(PS4Theme::StepPage(s_theme, PS4Theme::Page::Settings, page_step));
+					if (next != LibraryView::Settings)
+					{
+						PS4Settings::Close();
+						settings_closed();
+						set_view(next);
+					}
+				}
+				else if ((pressed & ORBIS_PAD_BUTTON_CIRCLE) && s_theme == PS4Theme::Id::Crossbar && !game_page && !categories)
+					s_launcher.settings_inside = false;
+				else if (pressed & ORBIS_PAD_BUTTON_CIRCLE)
+				{
+					PS4Settings::Close();
+					settings_closed();
+					if (!game_page)
+						set_view(home);
+					else if (view == LibraryView::Disc && !disc_probe.reader && !disc_probe.active)
+						probe_disc(false); // reading the disc's settings used up the probed reader
+					else if (view != LibraryView::Disc)
+					{
+						const std::string old_path = items[selected].path;
+						items = BuildView(library, view, favorites, recent);
+						const auto old_item = std::find_if(items.begin(), items.end(), [&](const Item& item) { return item.path == old_path; });
+						selected = old_item == items.end() ? 0 : static_cast<size_t>(old_item - items.begin());
+						Publish(items, view);
+					}
+				}
+				else if (categories && (pressed & ORBIS_PAD_BUTTON_CROSS) && !PS4Settings::IsActionSelected())
+					s_launcher.settings_inside = true;
+				else if (s_theme == PS4Theme::Id::Crossbar && !game_page && !categories && (pressed & ORBIS_PAD_BUTTON_CROSS))
+					s_launcher.settings_inside = false;
+				else if (!(categories && (pressed & ORBIS_PAD_BUTTON_SQUARE)) && HandleThemeSettingsButtons(pressed))
+					apply_theme();
+				else if (step)
+				{
+					PS4Settings::HandleInput(navigation == ORBIS_PAD_BUTTON_UP   ? PS4Settings::Input::Up :
+					                         navigation == ORBIS_PAD_BUTTON_DOWN ? PS4Settings::Input::Down :
+					                         navigation == ORBIS_PAD_BUTTON_LEFT ? PS4Settings::Input::Left :
+					                                                               PS4Settings::Input::Right);
+					apply_theme();
+				}
+				Present(selected, status, connected, false, false, false);
+				rest();
+				continue;
+			}
 			if (PS4Settings::IsOpen())
 			{
 				// (AI-assisted) Global settings page: all input goes to the panel until Circle.
@@ -1228,6 +1629,7 @@ namespace PS4GameMenu
 					next_repeat = now + (settings_navigation == held_direction ? 0.10 : 0.35);
 				}
 				held_direction = settings_navigation;
+				apply_theme();
 				Present(selected, status, connected, sidebar_focused, false, false);
 				Threading::Sleep(16);
 				continue;
@@ -1262,7 +1664,15 @@ namespace PS4GameMenu
 					exit_dialog_visible = false;
 				}
 				Present(selected, status, connected, sidebar_focused, exit_dialog_visible, exit_confirm);
-				Threading::Sleep(16);
+				rest();
+				continue;
+			}
+			if (themed && (pressed & ORBIS_PAD_BUTTON_CIRCLE) && view != static_cast<LibraryView>(PS4Theme::Home(s_theme)))
+			{
+				// (AI-assisted) Themes: Circle goes back to the first page, and from there out of the app.
+				set_view(static_cast<LibraryView>(PS4Theme::Home(s_theme)));
+				Present(selected, status, connected, false, false, false);
+				rest();
 				continue;
 			}
 			if (pressed & ORBIS_PAD_BUTTON_CIRCLE)
@@ -1281,22 +1691,24 @@ namespace PS4GameMenu
 				else
 					probe_disc(false);
 			}
-			else if (pressed & ORBIS_PAD_BUTTON_TRIANGLE)
+			else if (view != LibraryView::Disc && (pressed & (themed ? ORBIS_PAD_BUTTON_TOUCH_PAD : ORBIS_PAD_BUTTON_TRIANGLE)))
 			{
 				const std::string old_path = items[selected].path;
+				LoadPlayerData();
 				library = Scan();
 				append_network_games();
 				if (network_games.empty())
 					seed_recent_network_games();
 				network_requested = true;
-				s_network_scan.Start();
+				struct stat config{};
+				const bool network_scan = s_network_scan.Start() && themed && stat(PS4Smb::ConfigFile, &config) == 0;
 				library_cover_index = 0;
 				items = BuildView(library, view, favorites, recent);
 				pump_library_cover();
 				const auto old_item = std::find_if(items.begin(), items.end(), [&](const Item& item) { return item.path == old_path; });
 				selected = old_item == items.end() ? 0 : static_cast<size_t>(old_item - items.begin());
 				Publish(items, view);
-				status.clear();
+				status = network_scan ? "Reading the network share..." : themed ? "The list is up to date." : "";
 			}
 			if (pressed & (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_R1))
 			{
@@ -1305,8 +1717,47 @@ namespace PS4GameMenu
 				Threading::Sleep(16);
 				continue;
 			}
+			bool start_over = false; // (AI-assisted) themes: start this game without its save state
+			if (themed)
+			{
+				const u32 step = ReadNavigation(data, connected);
+				const bool busy = status.size() > 3 && status.compare(status.size() - 3, 3, "...") == 0;
+				if (repeat(step, now))
+				{
+					const PS4Theme::Direction direction = step == ORBIS_PAD_BUTTON_UP   ? PS4Theme::Direction::Up :
+					                                      step == ORBIS_PAD_BUTTON_DOWN ? PS4Theme::Direction::Down :
+					                                      step == ORBIS_PAD_BUTTON_LEFT ? PS4Theme::Direction::Left :
+					                                                                      PS4Theme::Direction::Right;
+					if (!PS4Theme::MoveInList(s_theme, direction, items.size(), selected))
+						cycle_view(direction == PS4Theme::Direction::Right);
+					else if (!busy)
+						status.clear();
+				}
+				if ((pressed & (ORBIS_PAD_BUTTON_L2 | ORBIS_PAD_BUTTON_R2)) && !items[selected].path.empty() && view != LibraryView::Disc)
+				{
+					selected = PS4Theme::JumpLetter(items.size(), selected, pressed & ORBIS_PAD_BUTTON_R2 ? 1 : -1,
+						[&](size_t index) -> const std::string& { return items[index].name; });
+					s_launcher.letter_jumps++;
+					if (!busy)
+						status.clear();
+				}
+				if ((pressed & ORBIS_PAD_BUTTON_TRIANGLE) && view != LibraryView::Disc && !items[selected].path.empty())
+				{
+					start_over = !ToThemeGame(items[selected]).saves.empty();
+					if (!start_over)
+						status = "Cross starts this game. The touchpad looks for new games.";
+				}
+				if (PS4Settings::IsOpen())
+				{
+					Present(selected, status, connected, false, false, false); // Left/Right reached Settings
+					rest();
+					continue;
+				}
+			}
 			u32 navigation = 0;
-			if (buttons & ORBIS_PAD_BUTTON_LEFT)
+			if (themed)
+				navigation = 0; // done above
+			else if (buttons & ORBIS_PAD_BUTTON_LEFT)
 				navigation = ORBIS_PAD_BUTTON_LEFT;
 			else if (buttons & ORBIS_PAD_BUTTON_RIGHT)
 				navigation = ORBIS_PAD_BUTTON_RIGHT;
@@ -1314,7 +1765,7 @@ namespace PS4GameMenu
 				navigation = ORBIS_PAD_BUTTON_UP;
 			else if (buttons & ORBIS_PAD_BUTTON_DOWN)
 				navigation = ORBIS_PAD_BUTTON_DOWN;
-			if (connected && navigation == 0)
+			if (connected && navigation == 0 && !themed)
 			{
 				if (data.leftStick.x < 72)
 					navigation = ORBIS_PAD_BUTTON_LEFT;
@@ -1358,7 +1809,8 @@ namespace PS4GameMenu
 				next_repeat = now + (navigation == held_direction ? 0.10 : 0.35);
 				status.clear();
 			}
-			held_direction = navigation;
+			if (!themed)
+				held_direction = navigation;
 			if ((pressed & ORBIS_PAD_BUTTON_SQUARE) && view == LibraryView::Disc)
 			{
 				if (disc_copy.Active())
@@ -1546,7 +1998,7 @@ namespace PS4GameMenu
 				Threading::Sleep(16);
 				continue;
 			}
-			if (pressed & ORBIS_PAD_BUTTON_CROSS)
+			if ((pressed & ORBIS_PAD_BUTTON_CROSS) || start_over)
 			{
 				if (sidebar_focused)
 				{
@@ -1563,6 +2015,7 @@ namespace PS4GameMenu
 				}
 				launch_view = view;
 				launch_path = items[selected].path;
+				continue_wanted = themed && !start_over && view != LibraryView::Disc;
 				if (IsDiscEntry(items[selected].path))
 				{
 					// (AI-assisted) A disc from Recent/Favorites: read the drive on the Disc page and start it if it is
@@ -1595,7 +2048,7 @@ namespace PS4GameMenu
 					         view == LibraryView::Settings ? "Press X to open the settings." :
 					                                         "No game is available in this view.";
 				else if (!PS4Smb::IsSmbPath(path) && (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0))
-					status = "File unavailable. Press Triangle to refresh the library.";
+					status = themed ? "This file is gone. The touchpad looks for games again." : "File unavailable. Press Triangle to refresh the library.";
 				else
 				{
 					// (AI-assisted) Keep an unreadable/unsupported image in the launcher
@@ -1621,7 +2074,7 @@ namespace PS4GameMenu
 						ProbeLog("Game menu: could not save recent list\n");
 					Present(selected, "Starting...", connected, false, false, false);
 					// Consume the confirmation before handing the controller to the game.
-					while (scePadReadState(pad, &data) == 0 && data.connected && (data.buttons & ORBIS_PAD_BUTTON_CROSS))
+					while (scePadReadState(pad, &data) == 0 && data.connected && (data.buttons & (ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_TRIANGLE)))
 						Threading::Sleep(16);
 					start = true;
 					ProbeLog("Game menu: selected %s\n", path.c_str());
@@ -1632,10 +2085,20 @@ namespace PS4GameMenu
 			}
 			Present(selected, connected ? (view == LibraryView::Disc && status.empty() ? disc_status : status) : "Connect a controller to choose a game.", connected,
 				sidebar_focused, false, false);
-			Threading::Sleep(16);
+			rest();
 		}
 		if (start)
 		{
+			// (AI-assisted) For the loading screen, the pause menu and "last played".
+			const Item& started = items[std::min(selected, items.size() - 1)];
+			SaveLastPlayed(started);
+			s_launched = ToThemeGame(started);
+			if (continue_wanted && platform != GamePlatform::PS1 && !s_launched.saves.empty())
+			{
+				s_continue_slot = s_launched.saves[0].number;
+				s_continue_text = "Loading slot " + std::to_string(s_continue_slot) + ", saved " + s_launched.saves[0].when;
+				ProbeLog("Game menu: will continue from save state slot %u\n", s_continue_slot);
+			}
 			// (AI-assisted) Remember where this game was started (see LaunchPageFile).
 			if (FILE* file = std::fopen(LaunchPageFile, "wb"))
 			{
@@ -1673,7 +2136,11 @@ namespace PS4GameMenu
 			while (scePadReadState(pad, &released) == 0 && released.connected && (released.buttons & ORBIS_PAD_BUTTON_CROSS))
 				Threading::Sleep(16);
 		}
-		MTGS::RunOnGSThread([start]() {
+		MTGS::RunOnGSThread([start, game = s_launched]() {
+			s_gs_loading.game = game;
+			s_gs_launcher = {};
+			if (!start)
+				PS4Theme::ReleaseArt();
 			s_visible = false;
 			s_sidebar_focused = false;
 			s_exit_dialog_visible = false;
@@ -1692,8 +2159,95 @@ namespace PS4GameMenu
 		return start;
 	}
 
+	namespace
+	{
+		// (AI-assisted) GS thread: the themes' clock, one step for each frame.
+		void StepThemeTime()
+		{
+			static Common::Timer s_theme_timer;
+			if (!s_gs_time_set)
+				PS4Theme::SetTime(s_theme_timer.GetTimeSeconds());
+			s_gs_time_set = true;
+		}
+
+		bool RenderTheme()
+		{
+			const bool paused = UnpackInGameMenuState(s_in_game_state.load(std::memory_order_acquire)).visible;
+			if (s_loading_visible)
+			{
+				StepThemeTime();
+				s_gs_loading.theme = s_gs_theme;
+				s_gs_loading.status = s_loading_status;
+				s_gs_loading.progress = s_loading_progress;
+				PS4Theme::DrawLoading(s_gs_loading);
+			}
+			else if (s_visible)
+			{
+				StepThemeTime();
+				PS4Theme::DrawLauncher(s_gs_launcher);
+			}
+			else if (const auto settings = PS4Settings::ThemeView())
+			{
+				StepThemeTime();
+				PS4Theme::DrawPausedSettings(s_gs_theme, s_gs_pause, *settings);
+			}
+			else if (paused)
+			{
+				StepThemeTime();
+				PS4Theme::DrawPause(s_gs_pause);
+			}
+			else
+				return false;
+			s_gs_time_set = false;
+			s_gs_animating.store(PS4Theme::Animating(), std::memory_order_relaxed);
+			return true;
+		}
+	} // namespace
+
+	bool Themed() { return s_theme != PS4Theme::Id::Classic; }
+	bool ThemeOnScreen() { return s_gs_theme != PS4Theme::Id::Classic; }
+
+	bool PlacePausedGame(float rect[4])
+	{
+		if (s_gs_theme == PS4Theme::Id::Classic || s_visible || s_loading_visible ||
+			!UnpackInGameMenuState(s_in_game_state.load(std::memory_order_acquire)).visible || PS4Settings::ThemeView())
+			return false;
+		StepThemeTime();
+		return PS4Theme::PlacePausedGame(s_gs_theme, rect);
+	}
+
+	unsigned StepInGameRow(unsigned row, int direction) { return PS4Theme::StepPauseRow(s_theme, row, direction); }
+
+	bool HandleThemeSettingsButtons(u32 pressed)
+	{
+		if (pressed & ORBIS_PAD_BUTTON_CROSS)
+			PS4Settings::HandleInput(PS4Settings::Input::Next);
+		else if (pressed & ORBIS_PAD_BUTTON_SQUARE)
+			PS4Settings::HandleInput(PS4Settings::Input::Reset);
+		else if (pressed & ORBIS_PAD_BUTTON_L2)
+			PS4Settings::HandleInput(PS4Settings::Input::PreviousGroup);
+		else if (pressed & ORBIS_PAD_BUTTON_R2)
+			PS4Settings::HandleInput(PS4Settings::Input::NextGroup);
+		else
+			return false;
+		return true;
+	}
+
+	void RedrawInGame()
+	{
+		if (s_theme == PS4Theme::Id::Classic || !s_gs_animating.load(std::memory_order_relaxed) || (!s_in_game_shown && !PS4Settings::IsOpen()))
+			return;
+		MTGS::RunOnGSThread([]() { GSPresentCurrentFrame(); });
+		MTGS::WaitGS(false);
+	}
+
+	void SetInGameSlots(std::array<std::string, 5> when) { s_in_game_slots = std::move(when); }
+
 	bool Render()
 	{
+		// (AI-assisted) The start-up animation and Classic are drawn below.
+		if (s_gs_theme != PS4Theme::Id::Classic && !s_intro_visible && !(s_loading_visible && s_loading_carousel))
+			return RenderTheme();
 		if (s_intro_visible)
 		{
 			ImDrawList* draw = ImGui::GetBackgroundDrawList();
@@ -2210,6 +2764,47 @@ namespace PS4GameMenu
 		const unsigned state = PackInGameMenuState({visible, selected, upscale, max_upscale, aspect,
 			show_performance_overlay, save_slot, load_slot});
 		s_in_game_state.store(state, std::memory_order_release);
+		if (s_theme != PS4Theme::Id::Classic)
+		{
+			// (AI-assisted) The same values as texts for the theme.
+			const bool opening = visible && !s_in_game_shown;
+			s_in_game_shown = visible;
+			PS4Theme::Pause pause;
+			if (visible)
+			{
+				static constexpr const char* aspects[] = {"Stretch", "Auto", "4:3", "16:9", "10:7"};
+				static constexpr const char* sizes[] = {"1x (native)", "2x (about 720p)", "3x (about 1080p)", "4x (about 1440p)"};
+				const auto slot_text = [](unsigned slot) {
+					const std::string& when = s_in_game_slots[std::clamp(slot, 1u, SaveStateSlots) - 1];
+					return "Slot " + std::to_string(slot) + ", " + (when.empty() ? "empty" : when);
+				};
+				pause.theme = s_theme;
+				pause.row = selected;
+				pause.title = s_launched.title;
+				pause.serial = s_launched.serial;
+				pause.cover = s_launched.cover;
+				pause.values[RowResolution] = sizes[std::clamp(upscale, 1u, 4u) - 1];
+				pause.values[RowAspect] = aspects[std::min(aspect, 4u)];
+				pause.values[RowOverlay] = show_performance_overlay ? "On" : "Off";
+				pause.values[RowSaveState] = slot_text(save_slot);
+				pause.values[RowLoadState] = slot_text(load_slot);
+				pause.save_slot = save_slot;
+				pause.load_slot = load_slot;
+				std::copy(s_in_game_slots.begin(), s_in_game_slots.end(), std::begin(pause.slots));
+				pause.minutes = LocalMinutes();
+				std::lock_guard<std::mutex> lock(s_in_game_text_mutex);
+				pause.status = s_in_game_status;
+			}
+			MTGS::RunOnGSThread([pause, visible, opening]() {
+				if (opening)
+					PS4Theme::ResetPause();
+				if (visible)
+					s_gs_pause = pause;
+				GSPresentCurrentFrame();
+			});
+			MTGS::WaitGS(false);
+			return;
+		}
 		// Paused emulation produces no VSync. Queue the redraw on the GS thread
 		// so every value change is visible immediately in the panel.
 		MTGS::RunOnGSThread([]() {
@@ -2234,7 +2829,9 @@ namespace PS4GameMenu
 
 	void HideLoading()
 	{
+		PS4MenuArt::AllowShare(false); // the game may need the network for itself
 		MTGS::RunOnGSThread([]() {
+			PS4Theme::ReleaseArt(); // (AI-assisted) the graphics memory is for the game now
 			s_loading_visible = false;
 			s_loading_carousel = false;
 			s_loading_progress = 0;

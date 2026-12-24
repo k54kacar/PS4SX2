@@ -11,9 +11,14 @@
 
 #include "common/Pcsx2Types.h"
 
+#include <memory>
 #include <string>
 
 class SettingsInterface;
+namespace PS4Theme
+{
+	struct Settings;
+}
 
 namespace PS4Settings
 {
@@ -25,6 +30,12 @@ namespace PS4Settings
 		Right,
 		Confirm,
 		Cancel,
+		// (AI-assisted) The menu themes: Cross steps to the next value or does what the row says, Square
+		// brings the default back, L2/R2 jump between the groups.
+		Next,
+		Reset,
+		PreviousGroup,
+		NextGroup,
 	};
 
 	// RunVM, after the defaults and marker files, before CPUThreadInitialize.
@@ -42,7 +53,12 @@ namespace PS4Settings
 	// CPU thread. Returns false once the panel has closed itself (Circle).
 	bool HandleInput(Input input);
 	void Close();
+	// CPU thread: the chosen row does something (reset everything) instead of having a value.
+	bool IsActionSelected();
 
-	// GS thread, from PS4GameMenu::Render. True when the panel was drawn.
+	// (AI-assisted) The page for the menu themes (MenuThemes.h); null when closed. Any thread.
+	std::shared_ptr<const PS4Theme::Settings> ThemeView();
+
+	// GS thread, Classic menu. True when the panel was drawn.
 	bool Render();
 } // namespace PS4Settings

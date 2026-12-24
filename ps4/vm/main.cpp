@@ -44,6 +44,7 @@
 #include "ps4/core/GSProfilePS4.h"
 #include "HostPollGate.h"
 #include "GameMenu.h"
+#include "MenuThemes.h"
 #include "SettingsPS4.h"
 #include "Achievements.h"
 #include "INISettingsInterface.h"
@@ -57,6 +58,7 @@
 #include <orbis/UserService.h>
 #include <orbis/VideoOut.h>
 #include <orbis/libkernel.h>
+#include <array>
 #include <string>
 #include <string_view>
 #include <cstdio>
@@ -279,8 +281,20 @@ static std::string DescribeStateSlot(unsigned slot)
 	return PS4SaveStates::DescribeSlot(slot);
 }
 
+// (AI-assisted) Themes: Cross twice on "Main menu" and "Close PS4SX2"; the row that has been asked for.
+static unsigned s_pending_leave_row = 0;
+
 static void PublishGameMenu()
 {
+	if (PS4GameMenu::Themed())
+	{
+		std::array<std::string, 5> when;
+		static_assert(std::tuple_size_v<decltype(when)> == PS4SaveStates::SlotCount);
+		const PS4SaveStates::Game game = PS4SaveStates::RunningGame();
+		for (unsigned slot = 1; slot <= PS4SaveStates::SlotCount; slot++)
+			when[slot - 1] = PS4SaveStates::SlotWhen(game, slot);
+		PS4GameMenu::SetInGameSlots(std::move(when));
+	}
 	PS4GameMenu::SetInGameStateText(DescribeStateSlot(s_save_slot), DescribeStateSlot(s_load_slot), s_state_status);
 	PS4GameMenu::SetInGameMenu(s_game_menu_open, s_game_menu_selection, s_game_upscale, s_max_game_upscale,
 		s_game_aspect, s_game_show_performance_overlay, s_save_slot, s_load_slot);
@@ -322,6 +336,64 @@ static bool LoadStateFromCurrentSlot()
 namespace ImGuiManager
 {
 	void SetPerformanceHUDVisible(bool visible);
+}
+namespace ImGuiFullscreen
+{
+	void AddNotification(std::string key, float duration, std::string title, std::string text, std::string image_path);
+}
+
+// (AI-assisted) Menu themes: Cross on a game goes on from its newest save state. The game boots behind the
+// loading screen; a second after its program has started the VM pauses and the paused loop in RunVM loads
+// the slot, the same way as the emulator menu does. Needs proper testing on the console.
+static unsigned s_continue_slot = 0;      // 0: nothing to do
+static double s_continue_ready_at = -1.0; // when the game's program was first seen running
+static std::string s_continue_problem;    // why the slot will not be loaded
+
+// VMHostPoll, while the game runs. Only pauses; ContinueFromState does the work.
+static void WaitToContinue(double elapsed, bool stop)
+{
+	if (stop)
+	{
+		s_continue_problem = "stopped with the menu buttons";
+		VMManager::SetPaused(true);
+	}
+	else if (VMManager::Internal::HasBootedELF())
+	{
+		if (s_continue_ready_at < 0.0)
+			s_continue_ready_at = elapsed;
+		else if (elapsed - s_continue_ready_at >= 1.0)
+		{
+			ProbeLog("Continue: the game runs, pausing to load slot %u (%.1f s after the start)\n", s_continue_slot, elapsed);
+			VMManager::SetPaused(true);
+		}
+	}
+	else if (elapsed > 45.0)
+	{
+		s_continue_problem = "the game did not start in time";
+		VMManager::SetPaused(true);
+	}
+}
+
+// RunVM's paused loop, outside VMManager::Execute.
+static void ContinueFromState()
+{
+	const unsigned slot = s_continue_slot;
+	if (s_continue_problem.empty())
+	{
+		s_save_slot = s_load_slot = slot;
+		if (!LoadStateFromCurrentSlot())
+			s_continue_problem = s_state_status;
+	}
+	s_continue_slot = 0;
+	s_state_status.clear();
+	PS4GameMenu::HideLoading();
+	if (!s_continue_problem.empty())
+	{
+		ProbeLog("Continue: slot %u not loaded: %s\n", slot, s_continue_problem.c_str());
+		ImGuiFullscreen::AddNotification("ps4-continue", 8.0f, fmt::format("Slot {} was not loaded", slot),
+			"The game started from the beginning. You can load it from the emulator menu (L1+R1+L3+R3).", {});
+	}
+	VMManager::SetPaused(false);
 }
 
 static void ApplyPerformanceOverlay()
@@ -480,6 +552,14 @@ void VMHostPoll()
 	else if (chord_edge)
 		s_menu_chord_latched = true;
 
+	if (s_continue_slot != 0 && vm_state == VMState::Running)
+	{
+		WaitToContinue(elapsed, chord_edge);
+		s_blocked_pad_buttons |= raw; // no buttons for the game behind the loading screen
+		if (VMManager::GetState() != VMState::Running)
+			return;
+	}
+
 	// (AI-assisted) Keep raw edges separate from guest buttons. Release all guest
 	// controls on pause; consume held menu buttons until released on resume.
 	const bool menu_was_open = s_game_menu_open;
@@ -489,6 +569,7 @@ void VMHostPoll()
 		s_game_menu_selection = 0;
 		s_game_menu_direction = 0;
 		s_state_status.clear();
+		s_pending_leave_row = 0;
 		s_game_menu_next_repeat = elapsed;
 	}
 	if (!pad_read || s_game_menu_open || vm_state == VMState::Paused)
@@ -552,6 +633,9 @@ void VMHostPoll()
 	{
 		if (!chord_edge)
 		{
+			// (AI-assisted) In a theme Cross, Square, L2 and R2 have their own meaning.
+			if (PS4GameMenu::Themed() && !(pressed & ORBIS_PAD_BUTTON_CIRCLE) && PS4GameMenu::HandleThemeSettingsButtons(pressed))
+				return;
 			// (AI-assisted) Game settings page: Circle goes back to the pause menu.
 			if (pressed & ORBIS_PAD_BUTTON_CIRCLE)
 			{
@@ -632,6 +716,21 @@ void VMHostPoll()
 	}
 	if (pressed || chord_edge)
 		s_pending_delete_slot = 0; // any other button cancels a pending delete
+	if (confirm && !cancel && PS4GameMenu::Themed() && (row == RowMainMenu || row == RowExit) && s_pending_leave_row != row)
+	{
+		// (AI-assisted) What was not saved in the game is lost, so the themes ask first.
+		s_pending_leave_row = row;
+		s_state_status = row == RowMainMenu ? "Press Cross again to go to the main menu. Progress that is not saved is lost." :
+		                                      "Press Cross again to close PS4SX2. Progress that is not saved is lost.";
+		PublishGameMenu();
+		return;
+	}
+	if (pressed && !confirm && s_pending_leave_row != 0)
+	{
+		s_pending_leave_row = 0;
+		s_state_status.clear();
+		PublishGameMenu();
+	}
 	if (confirm && !cancel && (row == RowSaveState || row == RowLoadState))
 	{
 		// (AI-assisted) Only from the paused loop in RunVM (outside VMManager::Execute), where
@@ -714,10 +813,15 @@ void VMHostPoll()
 		if (navigation && (navigation != s_game_menu_direction || elapsed >= s_game_menu_next_repeat))
 		{
 			s_game_menu_next_repeat = elapsed + (navigation == s_game_menu_direction ? 0.12 : 0.35);
-			if (navigation == ORBIS_PAD_BUTTON_UP)
-				s_game_menu_selection = s_game_menu_selection == 0 ? RowCount - 1 : s_game_menu_selection - 1;
-			else if (navigation == ORBIS_PAD_BUTTON_DOWN)
-				s_game_menu_selection = (s_game_menu_selection + 1) % RowCount;
+			if (navigation == ORBIS_PAD_BUTTON_UP || navigation == ORBIS_PAD_BUTTON_DOWN)
+			{
+				s_game_menu_selection = StepInGameRow(s_game_menu_selection, navigation == ORBIS_PAD_BUTTON_UP ? -1 : 1);
+				if (s_pending_leave_row != 0)
+				{
+					s_pending_leave_row = 0; // moved away with the stick
+					s_state_status.clear();
+				}
+			}
 			else if (adjustable_row)
 			{
 				const int delta = navigation == ORBIS_PAD_BUTTON_LEFT ? -1 : 1;
@@ -1030,6 +1134,8 @@ static void* RunVM(void*)
 	settings->SetBoolValue("PS4SX2", "VifDynarec", true); // (AI-assisted) on since PKG-52 (GoW II gameplay +6%)
 	// Library cover style (Settings > LIBRARY): 0 = flat, 1 = 3D.
 	settings->SetIntValue("PS4SX2", "CoverStyle", 0);
+	// (AI-assisted) Settings > Theme: stage, index, crossbar or classic (MenuThemes.h).
+	settings->SetStringValue("PS4SX2", "Theme", PS4Theme::DefaultName);
 	// (AI-assisted) Values chosen on the Settings page (/data/PS4SX2/settings.ini) replace the
 	// defaults and marker files above. Per-game files still override both.
 	PS4Settings::ApplyGlobal(*settings);
@@ -1278,8 +1384,13 @@ static void* RunVM(void*)
 		s_blocked_pad_buttons = ~u32{0}; // Consume any launcher button still held.
 		s_menu_chord_latched = s_game_menu_open = false;
 		s_game_menu_selection = 0;
+		s_continue_slot = s_use_vulkan_selector && platform == GamePlatform::PS2 ? PS4GameMenu::ContinueSlot() : 0;
+		s_continue_ready_at = -1.0;
+		s_continue_problem.clear();
 		ProbeLog("Controller: OPTIONS=PS2 Start, touchpad=PS2 Select, L1+R1+L3+R3=emulator menu\n");
-		if (s_use_vulkan_selector)
+		if (s_continue_slot != 0)
+			PS4GameMenu::ShowLoading(95, PS4GameMenu::ContinueText().c_str()); // stays until the state is loaded
+		else if (s_use_vulkan_selector)
 		{
 			PS4GameMenu::ShowLoading(100, "Ready");
 			Threading::Sleep(50);
@@ -1292,9 +1403,15 @@ static void* RunVM(void*)
 			{
 				// Keep reading menu controls while the EE is paused.
 				s_in_paused_loop = true;
-				VMHostPoll();
+				if (s_continue_slot != 0)
+					ContinueFromState();
+				else
+				{
+					VMHostPoll();
+					PS4GameMenu::RedrawInGame(); // (AI-assisted) themes: until everything has arrived
+				}
 				s_in_paused_loop = false;
-				Threading::Sleep(16);
+				Threading::Sleep(PS4GameMenu::Themed() ? 8 : 16);
 			}
 			else
 			{

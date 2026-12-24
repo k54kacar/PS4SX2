@@ -50,23 +50,34 @@ namespace PS4SaveStates
 		return used;
 	}
 
-	// "saved 5 min ago (48 MB)" or "empty". Relative age: the console's local time zone is not reliable here.
+	// "5 min ago". Relative, so the console's time zone does not matter.
+	inline std::string TimeAgo(long long when)
+	{
+		const long long age = std::max<long long>(0, static_cast<long long>(time(nullptr)) - when);
+		if (age < 60)
+			return "just now";
+		if (age < 3600)
+			return fmt::format("{} min ago", age / 60);
+		if (age < 48 * 3600)
+			return fmt::format("{} h ago", age / 3600);
+		return fmt::format("{} days ago", age / 86400);
+	}
+
+	// "5 min ago", or an empty text for an empty slot.
+	inline std::string SlotWhen(const Game& game, unsigned slot)
+	{
+		struct stat st = {};
+		return SlotUsed(game, slot, &st) ? TimeAgo(static_cast<long long>(st.st_mtime)) : std::string();
+	}
+
+	// "saved 5 min ago (48 MB)" or "empty".
 	inline std::string SlotAge(const Game& game, unsigned slot)
 	{
 		struct stat st = {};
 		if (!SlotUsed(game, slot, &st))
 			return "empty";
-		const long long age = std::max<long long>(0, static_cast<long long>(time(nullptr)) - static_cast<long long>(st.st_mtime));
-		std::string when;
-		if (age < 60)
-			when = "just now";
-		else if (age < 3600)
-			when = fmt::format("{} min ago", age / 60);
-		else if (age < 48 * 3600)
-			when = fmt::format("{} h ago", age / 3600);
-		else
-			when = fmt::format("{} days ago", age / 86400);
-		return fmt::format("saved {} ({} MB)", when, (static_cast<long long>(st.st_size) + (1 << 19)) >> 20);
+		return fmt::format("saved {} ({} MB)", TimeAgo(static_cast<long long>(st.st_mtime)),
+			(static_cast<long long>(st.st_size) + (1 << 19)) >> 20);
 	}
 
 	inline std::string DescribeSlot(const Game& game, unsigned slot)

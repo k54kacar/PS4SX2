@@ -12,6 +12,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "GameMenu.h"
+#include "MenuThemes.h"
 #include "SettingsPS4.h"
 #include "common/Timer.h"
 #include <algorithm>
@@ -212,6 +213,9 @@ namespace ImGuiManager
 		ImFont* ui_font = access(font_path, F_OK) == 0 ? io.Fonts->AddFontFromFileTTF(font_path, 20.0f) : nullptr;
 		io.FontDefault = ui_font ? ui_font : io.Fonts->AddFontDefault();
 		ProbeLog("Library font: %s\n", ui_font ? "Gontserrat" : "default fallback");
+		// (AI-assisted) The menu themes have their own typefaces when the package contains them.
+		const unsigned theme_fonts = PS4Theme::LoadFonts("/app0/resources/fonts", [](const char* path) { return access(path, F_OK) == 0; });
+		ProbeLog("Theme fonts: %u\n", theme_fonts);
 		io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
 		ProbeLog("STAGE: ImGui first frame (stb font loader)\n");
 		ImGui::NewFrame();

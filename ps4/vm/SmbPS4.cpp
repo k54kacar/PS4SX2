@@ -505,6 +505,87 @@ namespace PS4Smb
 		return game;
 	}
 
+	namespace
+	{
+		// Only used by the menu's artwork worker.
+		std::unique_ptr<Session> s_art_session;
+		std::string s_art_folder;
+		bool s_art_failed = false;
+		Common::Timer s_art_failed_since;
+	} // namespace
+
+	ArtFile ReadArtFile(const std::string& name, std::vector<unsigned char>& data)
+	{
+		// A share that is off must not cost a connection timeout for every picture.
+		if (s_art_failed && s_art_failed_since.GetTimeSeconds() < 60.0)
+			return ArtFile::Unavailable;
+		const auto fail = []() {
+			s_art_session.reset();
+			s_art_failed = true;
+			s_art_failed_since.Reset();
+			return ArtFile::Unavailable;
+		};
+		// The server may have dropped an idle connection: a second round connects again.
+		for (int attempt = 0; attempt < 2; attempt++)
+		{
+			const bool fresh = !s_art_session;
+			if (fresh)
+			{
+				const Config config = LoadConfig();
+				if (!config.enabled || config.server.empty() || config.share.empty())
+					return fail();
+				s_art_session = std::make_unique<Session>();
+				std::string error;
+				if (!s_art_session->Connect(config.server, config.share, error))
+					return fail();
+				s_art_folder = config.folder.empty() ? "ART/" : config.folder + "/ART/";
+				s_art_failed = false;
+			}
+			smb2_context* const context = s_art_session->Get();
+			smb2fh* const file = smb2_open(context, ToSmbPath(s_art_folder + name).c_str(), O_RDONLY);
+			if (!file)
+			{
+				const u32 status = static_cast<u32>(smb2_get_nterror(context));
+				if (status == SMB2_STATUS_OBJECT_NAME_NOT_FOUND || status == SMB2_STATUS_OBJECT_PATH_NOT_FOUND ||
+					status == SMB2_STATUS_NO_SUCH_FILE)
+					return ArtFile::Missing;
+				ProbeLog("SMB: artwork %s: %s\n", name.c_str(), smb2_get_error(context));
+				if (fresh)
+					return fail();
+				s_art_session.reset();
+				continue;
+			}
+			smb2_stat_64 info = {};
+			bool read = smb2_fstat(context, file, &info) >= 0;
+			const bool usable = read && info.smb2_size > 0 && info.smb2_size <= MaxArtFileSize;
+			if (usable)
+			{
+				data.resize(static_cast<size_t>(info.smb2_size));
+				const u32 max_read = std::max<u32>(smb2_get_max_read_size(context), 64 * 1024);
+				for (size_t done = 0; read && done < data.size();)
+				{
+					const u32 request = static_cast<u32>(std::min<size_t>(data.size() - done, max_read));
+					const int got = smb2_pread(context, file, data.data() + done, request, done);
+					read = got > 0;
+					done += read ? static_cast<size_t>(got) : 0;
+				}
+			}
+			if (read)
+			{
+				smb2_close(context, file);
+				return usable ? ArtFile::Found : ArtFile::Missing;
+			}
+			ProbeLog("SMB: artwork %s could not be read: %s\n", name.c_str(), smb2_get_error(context));
+			smb2_close(context, file);
+			if (fresh)
+				return fail();
+			s_art_session.reset();
+		}
+		return fail();
+	}
+
+	void CloseArtSession() { s_art_session.reset(); }
+
 	std::unique_ptr<ThreadedFileReader> CreateFileReader()
 	{
 		return std::make_unique<SmbFileReader>();

@@ -25,6 +25,9 @@
 
 #include "fmt/format.h"
 #include "IconsFontAwesome.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/vm/GameMenu.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -1019,10 +1022,16 @@ void GSRenderer::PresentCurrentFrame()
 		{
 			const GSVector4i src_rect(CalculateDrawSrcRect(current, m_real_size));
 			const GSVector4 src_uv(GSVector4(src_rect) / GSVector4(current->GetSize()).xyxy());
-			const GSVector4 draw_rect(CalculateDrawDstRect(g_gs_device->GetWindowWidth(), g_gs_device->GetWindowHeight(),
+			GSVector4 draw_rect(CalculateDrawDstRect(g_gs_device->GetWindowWidth(), g_gs_device->GetWindowHeight(),
 				src_rect, current->GetSize(), s_display_alignment, g_gs_device->UsesLowerLeftOrigin(),
 				GetVideoMode() == GSVideoMode::SDTV_480P));
 			s_last_draw_rect = draw_rect;
+#if defined(PCSX2_PS4_VM_BOOT)
+			// (AI-assisted) The Stage theme shows the paused game as a card beside its menu.
+			float place[4] = {draw_rect.x, draw_rect.y, draw_rect.z, draw_rect.w};
+			if (PS4GameMenu::PlacePausedGame(place))
+				draw_rect = GSVector4(place[0], place[1], place[2], place[3]);
+#endif
 
 			const u64 current_time = Common::Timer::GetCurrentValue();
 			const float shader_time = static_cast<float>(Common::Timer::ConvertValueToSeconds(current_time - m_shader_time_start));
