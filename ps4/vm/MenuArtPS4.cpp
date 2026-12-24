@@ -183,7 +183,11 @@ namespace PS4MenuArt
 				if (GSTexture* backend = static_cast<GSTexture*>(texture->BackendUserData); backend && g_gs_device)
 					g_gs_device->Recycle(backend);
 				if (ImGui::GetCurrentContext())
+				{
 					ImGui::UnregisterUserTexture(texture);
+					// The list of the last frame is still used when the graphics device closes.
+					ImGui::GetPlatformIO().Textures.find_erase(texture);
+				}
 				delete texture;
 			}
 

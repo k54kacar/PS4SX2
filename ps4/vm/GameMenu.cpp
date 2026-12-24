@@ -256,6 +256,7 @@ namespace PS4GameMenu
 		std::string s_continue_text;
 		std::array<std::string, 5> s_in_game_slots;
 		bool s_in_game_shown = false;
+		bool s_in_game_art = false; // the pause menu has loaded pictures
 		bool s_time_zone_known = false;
 		int s_time_zone_minutes = 0;
 		struct SavedState
@@ -2769,6 +2770,9 @@ namespace PS4GameMenu
 			// (AI-assisted) The same values as texts for the theme.
 			const bool opening = visible && !s_in_game_shown;
 			s_in_game_shown = visible;
+			// Back to the game (not to its settings page): it gets the graphics memory back.
+			const bool release = !visible && s_in_game_art && !PS4Settings::IsOpen();
+			s_in_game_art = visible || (s_in_game_art && !release);
 			PS4Theme::Pause pause;
 			if (visible)
 			{
@@ -2795,7 +2799,9 @@ namespace PS4GameMenu
 				std::lock_guard<std::mutex> lock(s_in_game_text_mutex);
 				pause.status = s_in_game_status;
 			}
-			MTGS::RunOnGSThread([pause, visible, opening]() {
+			MTGS::RunOnGSThread([pause, visible, opening, release]() {
+				if (release)
+					PS4Theme::ReleaseArt();
 				if (opening)
 					PS4Theme::ResetPause();
 				if (visible)
