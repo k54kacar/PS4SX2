@@ -6,6 +6,7 @@
 #include "GS/GS.h"
 #include "GS/Renderers/Common/GSDevice.h"
 #include "ps4/core/ThreadAffinityPS4.h"
+#include "imgui_internal.h" // UnregisterUserTexture
 #include "stb_image.h"
 
 #include <atomic>
