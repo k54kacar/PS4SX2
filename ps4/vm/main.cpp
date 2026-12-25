@@ -32,6 +32,7 @@
 #include "ps4/core/AudioStreamPS4.h"
 #include "ps4/core/ProbeLoggerPS4.h"
 #include "ps4/core/TelemetryPS4.h"
+#include "ps4/core/WaitSkipPS4.h"
 #include "PlayTunedPS4.h"
 #include "RemoteControlPS4.h"
 #include "Counters.h"
@@ -95,6 +96,7 @@ extern bool g_ps4_gs_tuning; // pcsx2/VMManager.cpp
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 extern bool g_ps4_bytecopy_fusion;
 extern std::atomic<int> g_orbis_waitloop_ext;
+extern std::atomic<u64> g_orbis_ee_evtests; // R5900.cpp
 extern u64 g_ps4_vtlb_cached_quad_reads, g_ps4_vtlb_cached_writes;
 extern u64 g_ps4_multiblock_wait_blocks, g_ps4_multiblock_wait_runs, g_ps4_multiblock_wait_iterations;
 extern u64 g_ps4_bytecopy_blocks, g_ps4_bytecopy_runs, g_ps4_bytecopy_bytes;
@@ -591,6 +593,16 @@ void VMHostPoll()
 			static_cast<unsigned long long>(g_ps4_multiblock_wait_blocks),
 			static_cast<unsigned long long>(g_ps4_multiblock_wait_runs),
 			static_cast<unsigned long long>(g_ps4_multiblock_wait_iterations));
+		{
+			static u64 s_last_tests = 0;
+			const u64 tests = g_orbis_ee_evtests.load(std::memory_order_relaxed);
+			const PS4WaitSkip::Counters waits = std::exchange(PS4WaitSkip::s_count, PS4WaitSkip::Counters{});
+			const auto rate = [interval](std::uint64_t count) { return interval > 0.0 ? static_cast<double>(count) / interval : 0.0; };
+			ProbeLog("EE waiting per second: event_tests=%.0f status_skipped=%.0f status_kept=%.0f vif1_waits=%.0f vif1_steps=%.0f ipu_skips=%.0f ipu_mcycles=%.2f handovers=%.0f idle_skips=%.0f idle_mcycles=%.2f\n",
+				rate(tests - std::exchange(s_last_tests, tests)), rate(waits.status_skips), rate(waits.status_kept),
+				rate(waits.vif1_waits), rate(waits.vif1_steps), rate(waits.ipu_skips), rate(waits.ipu_cycles) / 1e6,
+				rate(waits.yields), rate(waits.yield_skips), rate(waits.yield_cycles) / 1e6);
+		}
 		ProbeLog("EE byte-copy fusion cumulative: blocks=%llu runs=%llu bytes=%llu\n",
 			static_cast<unsigned long long>(g_ps4_bytecopy_blocks),
 			static_cast<unsigned long long>(g_ps4_bytecopy_runs),
@@ -1264,6 +1276,20 @@ static void* RunVM(void*)
 	g_ps4_ipu0_burst = access("/data/PS4SX2/vm-no-ipu-burst", F_OK) != 0;
 	ProbeLog("IPU output burst: %s (up to 32 FIFO fills per DMA event, cycles preserved; disable with /data/PS4SX2/vm-no-ipu-burst)\n",
 		g_ps4_ipu0_burst ? "enabled" : "disabled by marker");
+	{
+		// (AI-assisted) Skips of the EE's waiting (WaitSkipPS4.h), each with its own marker to switch it off.
+		const auto on = [](const char* marker) { return access(marker, F_OK) != 0; };
+		PS4WaitSkip::s_on.status_events = on("/data/PS4SX2/vm-no-status-skip");
+		PS4WaitSkip::s_on.vif1_wait = on("/data/PS4SX2/vm-no-vif1-wait");
+		PS4WaitSkip::s_on.ipu_wait = on("/data/PS4SX2/vm-no-ipu-wait");
+		PS4WaitSkip::s_on.idle_threads = on("/data/PS4SX2/vm-no-idle-skip");
+		PS4WaitSkip::s_count = {};
+		PS4WaitSkip::s_ipu = {};
+		PS4WaitSkip::s_threads = {};
+		ProbeLog("EE waiting: status_events=%s vif1_wait=%s ipu_wait=%s idle_threads=%s (disable with /data/PS4SX2/vm-no-status-skip, vm-no-vif1-wait, vm-no-ipu-wait, vm-no-idle-skip)\n",
+			PS4WaitSkip::s_on.status_events ? "on" : "off", PS4WaitSkip::s_on.vif1_wait ? "on" : "off",
+			PS4WaitSkip::s_on.ipu_wait ? "on" : "off", PS4WaitSkip::s_on.idle_threads ? "on" : "off");
+	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;
 	ProbeLog("VTLB scalar read register cache: %s (device handlers retained; Fastmem unchanged)\n",

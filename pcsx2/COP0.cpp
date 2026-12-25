@@ -6,6 +6,21 @@
 #include "VUmicro.h" // vk-285-102: VPU_STAT for ERET
 #include "OrbisEEHle.h" // vk-285-102
 extern u64 g_orbis_eret_block[4]; // vk-285-103 (OrbisEEDiag.cpp)
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/WaitSkipPS4.h"
+
+// (AI-assisted) After a change of the Status register: whether an event test has something to do right away, that
+// is an interrupt that may be taken now (INTC or DMAC), the COP0 timer, or a VU0 program the test has to run on.
+// Without one of these the event test already scheduled is early enough. The same conditions as vk-285-102 in ERET.
+static __fi bool PS4StatusEventNeeded()
+{
+	const bool needed = (psHu32(INTC_STAT) & psHu32(INTC_MASK)) != 0 ||
+	                    (psHu16(0xe012) & psHu16(0xe010)) != 0 || (psHu16(0xe010) & 0x8000) != 0 ||
+	                    (cpuRegs.CP0.n.Status.val & 0x8000) != 0 || (VU0.VI[REG_VPU_STAT].UL & 1) != 0;
+	(needed ? PS4WaitSkip::s_count.status_kept : PS4WaitSkip::s_count.status_skips)++;
+	return needed;
+}
+#endif
 
 // Updates the CPU's mode of operation (either, Kernel, Supervisor, or User modes).
 // Currently the different modes are not implemented.
@@ -27,6 +42,10 @@ void WriteCP0Status(u32 value)
 {
 	COP0_UpdatePCCR();
 	cpuRegs.CP0.n.Status.val = value;
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (PS4WaitSkip::s_on.status_events && !PS4StatusEventNeeded())
+		return;
+#endif
 	cpuSetNextEventDelta(4);
 }
 
@@ -680,6 +699,15 @@ cpuRegs.PERF.n.pccr, cpuRegs.PERF.n.pcr0, cpuRegs.PERF.n.pcr1, _Imm_ & 0x3F);*/
 		// test that runs the IOP a few cycles. Needs proper testing.
 		// vk-285-103: vk-285-102 never skipped one in Shadow of the Colossus; [eefast] counts which condition
 		// kept each event test (INTC, DMAC, the COP0 timer's mask bit, VU0).
+#if defined(PCSX2_PS4_VM_BOOT)
+		// (AI-assisted) recERET no longer asks for the test beforehand (iCOP0.cpp), so it is asked for here.
+		if (PS4WaitSkip::s_on.status_events)
+		{
+			if (PS4StatusEventNeeded())
+				cpuSetNextEventDelta(0);
+		}
+		else
+#endif
 		if (g_orbis_eret_fast.load(std::memory_order_relaxed))
 		{
 			const bool intc = (psHu32(INTC_STAT) & psHu32(INTC_MASK)) != 0;
@@ -721,6 +749,14 @@ cpuRegs.PERF.n.pccr, cpuRegs.PERF.n.pcr0, cpuRegs.PERF.n.pcr1, _Imm_ & 0x3F);*/
 			cpuRegs.CP0.n.Status.b.ERL || (cpuRegs.CP0.n.Status.b.KSU == 0))
 		{
 			cpuRegs.CP0.n.Status.b.EIE = 1;
+#if defined(PCSX2_PS4_VM_BOOT)
+			if (PS4WaitSkip::s_on.status_events) // (AI-assisted) as in ERET
+			{
+				if (PS4StatusEventNeeded())
+					cpuSetNextEventDelta(0);
+				return;
+			}
+#endif
 			// schedule an event test, which will check for and raise pending IRQs.
 			cpuSetNextEventDelta(4);
 		}

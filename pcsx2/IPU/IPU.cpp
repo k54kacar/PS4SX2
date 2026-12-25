@@ -9,6 +9,7 @@
 #if defined(PCSX2_PS4_VM_BOOT)
 #include "ps4/core/IPUProfilePS4.h"
 #include "ps4/core/EEHotspotsPS4.h"
+#include "ps4/core/WaitSkipPS4.h"
 #include "common/Timer.h"
 #endif
 
@@ -248,6 +249,22 @@ void tIPU_CMD_CSC::log_from_RGB32() const
 }
 
 
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) The EE read that the IPU is busy. The IPU only gets further in an event test, so when the EE does
+// nothing but read this again and again, go to the next event, as IntCHackCheck in HwRead.cpp does for INTC_STAT.
+static __fi void PS4IPUBusyRead()
+{
+	if (!PS4WaitSkip::s_on.ipu_wait || !EmuConfig.Speedhacks.WaitLoop)
+		return;
+	const u64 now = cpuRegs.cycle;
+	if (!PS4WaitSkip::s_ipu.Read(now, cpuRegs.nextEventCycle))
+		return;
+	++PS4WaitSkip::s_count.ipu_skips;
+	PS4WaitSkip::s_count.ipu_cycles += cpuRegs.nextEventCycle - now;
+	cpuRegs.cycle = cpuRegs.nextEventCycle;
+}
+#endif
+
 __fi u32 ipuRead32(u32 mem)
 {
 #if defined(PCSX2_PS4_VM_BOOT)
@@ -280,6 +297,10 @@ __fi u32 ipuRead32(u32 mem)
 
 			if (!ipuRegs.ctrl.BUSY)
 				IPU_LOG("read32: IPU_CTRL=0x%08X", ipuRegs.ctrl._u32);
+#if defined(PCSX2_PS4_VM_BOOT)
+			if (ipuRegs.ctrl.BUSY)
+				PS4IPUBusyRead();
+#endif
 
 			return ipuRegs.ctrl._u32;
 		}
@@ -328,6 +349,10 @@ __fi u64 ipuRead64(u32 mem)
 
 			if (ipuRegs.cmd.DATA & 0xffffff)
 				IPU_LOG("read64: IPU_CMD=BUSY=%x, DATA=%08X", ipuRegs.cmd.BUSY ? 1 : 0, ipuRegs.cmd.DATA);
+#if defined(PCSX2_PS4_VM_BOOT)
+			if (ipuRegs.cmd.BUSY)
+				PS4IPUBusyRead();
+#endif
 			return ipuRegs.cmd._u64;
 		}
 

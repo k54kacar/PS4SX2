@@ -21,6 +21,7 @@
 #if defined(PCSX2_PS4_VM_BOOT)
 #include "ps4/core/EEEventProfilePS4.h"
 #include "ps4/core/EEHotspotsPS4.h"
+#include "ps4/core/WaitSkipPS4.h"
 #endif
 
 #include "Hardware.h"
@@ -112,6 +113,10 @@ __ri void cpuException(u32 code, u32 bd)
 {
 #if !defined(PCSX2_PS4_CORE_PROBE)
 	OrbisTidException(bd); // PS5 port (vk-285-102/103): every exception entry (OrbisEEHle.h)
+#endif
+#if defined(PCSX2_PS4_VM_BOOT)
+	if ((code & 0x7C) == 0) // (AI-assisted) an interrupt: its handler may change what a waiting thread looks at
+		PS4WaitSkip::s_threads.Changed();
 #endif
 	bool errLevel2, checkStatus;
 	u32 offset = 0;
@@ -519,6 +524,9 @@ __fi void _cpuEventTest_Shared()
 
 	if (cpuRegs.interrupt)
 	{
+#if defined(PCSX2_PS4_VM_BOOT)
+		PS4WaitSkip::s_threads.Changed(); // (AI-assisted) a DMA transfer may write to the EE's memory
+#endif
 		// This is a BIOS hack because the coding in the BIOS is terrible but the bug is masked by Data Cache
 		// where a DMA buffer is overwritten without waiting for the transfer to end, which causes the fonts to get all messed up
 		// so to fix it, we run all the DMA's instantly when in the BIOS.
@@ -686,6 +694,53 @@ __fi void CPU_INT( EE_EventType n, s32 ecycle)
 
 	cpuSetNextEventDelta(cpuRegs.eCycle[n]);
 }
+
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) The EE does nothing but poll the STR bit of the VIF1 channel (PS4FastForwardMultiBlockWait in
+// iR5900.cpp). Every step of the transfer (a tag, or its data) is an event of its own, a few cycles after the one
+// before, and each took a whole event test: the IOP, the counters, the VUs. Run the steps at their own cycles here
+// for as long as VIF1 is the first thing due; anything else due, or asked for by a step, is left to the event test.
+// Returns whether the EE still has to wait. cpuRegs.cycle never passes "latest". Only for transfers to the VIF: one
+// from the GS writes to the EE's memory, where the running code may be.
+bool PS4RunVif1WhileWaiting(u64 latest)
+{
+	constexpr u32 vif1_bit = 1u << DMAC_VIF1;
+	if (!vif1ch.chcr.DIR || CHECK_INSTANTDMAHACK || CHECK_EETIMINGHACK || s_orbis_ratio_psxclk != PSXCLK)
+		return vif1ch.chcr.STR;
+
+	++PS4WaitSkip::s_count.vif1_waits;
+	while (vif1ch.chcr.STR)
+	{
+		if (!(cpuRegs.interrupt & vif1_bit) || (cpuRegs.dmastall & vif1_bit) || iopEventAction ||
+			!dmacRegs.ctrl.DMAE || (psHu8(DMAC_ENABLER + 2) & 1) || (VU0.VI[REG_VPU_STAT].UL & 0x101))
+			break;
+
+		// The first moment something other than VIF1 is due: as at the end of _cpuEventTest_Shared, and in TESTINT.
+		const int iop_delta = static_cast<s64>(psxRegs.iopNextEventCycle - psxRegs.cycle) * s_orbis_ratio;
+		s64 other = static_cast<s64>(EEoCycle) + iop_delta - EEsCycle;
+		other = std::min(other, static_cast<s64>(nextStartCounter) + nextDeltaCounter);
+		other = std::min(other, static_cast<s64>(cpuRegs.lastEventCycle + eeWaitCycles));
+		for (u32 rest = cpuRegs.interrupt & ~vif1_bit, n = 0; rest != 0; rest >>= 1, n++)
+		{
+			if (rest & 1)
+				other = std::min(other, static_cast<s64>(cpuRegs.sCycle[n]) + static_cast<s32>(cpuRegs.eCycle[n]));
+		}
+
+		const s64 asked = static_cast<s64>(cpuRegs.sCycle[DMAC_VIF1]) + static_cast<s32>(cpuRegs.eCycle[DMAC_VIF1]);
+		const s64 due = std::max(asked, static_cast<s64>(cpuRegs.cycle));
+		const s64 next = static_cast<s64>(cpuRegs.nextEventCycle);
+		if (due >= other || due > static_cast<s64>(latest) || (next < asked && next < other))
+			break;
+
+		cpuRegs.cycle = static_cast<u64>(due);
+		cpuRegs.nextEventCycle = static_cast<u64>(other);
+		cpuClearInt(DMAC_VIF1);
+		vif1Interrupt(); // its CPU_INT sets the next step, and an earlier nextEventCycle
+		++PS4WaitSkip::s_count.vif1_steps;
+	}
+	return vif1ch.chcr.STR;
+}
+#endif
 
 // Count arguments, save their starting locations, and replace the space separators with null terminators so they're separate strings
 int ParseArgumentString(u32 arg_block)

@@ -4,6 +4,9 @@
 #include "Common.h"
 #include "OrbisEEDiag.h" // vk-285-100
 #include "OrbisEEHle.h" // vk-285-102
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/WaitSkipPS4.h"
+#endif
 
 #include <float.h>
 
@@ -907,6 +910,31 @@ void MOVN() {
 // This function is the only one that uses Sifcmd.h in Pcsx2.
 #include "Sifcmd.h"
 
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) RotateThreadReadyQueue: a thread hands the processor over. When all threads only do that, go to the
+// next event (WaitSkipPS4.h). Compared are the registers a function must keep (s0-s7, gp, s8 and ra).
+static __fi void PS4ThreadHandover()
+{
+	if (!PS4WaitSkip::s_on.idle_threads || !EmuConfig.Speedhacks.WaitLoop)
+		return;
+	u64 registers = 0;
+	const auto add = [&registers](u32 n) { registers = (registers ^ cpuRegs.GPR.r[n].UD[0]) * 0x9e3779b97f4a7c15ULL; registers ^= registers >> 32; };
+	for (u32 n = 16; n < 24; n++)
+		add(n);
+	add(28);
+	add(30);
+	add(31);
+	const u64 now = cpuRegs.cycle;
+	++PS4WaitSkip::s_count.yields;
+	if (!PS4WaitSkip::s_threads.Yield(now, cpuRegs.pc, cpuRegs.GPR.n.sp.UL[0], registers) || cpuRegs.nextEventCycle <= now)
+		return;
+	++PS4WaitSkip::s_count.yield_skips;
+	PS4WaitSkip::s_count.yield_cycles += cpuRegs.nextEventCycle - now;
+	cpuRegs.cycle = cpuRegs.nextEventCycle;
+	PS4WaitSkip::s_threads.Skipped(cpuRegs.cycle);
+}
+#endif
+
 void SYSCALL()
 {
 #if !defined(PCSX2_PS4_CORE_PROBE)
@@ -921,6 +949,11 @@ void SYSCALL()
 	BIOS_LOG("Bios call: %s (%x)", R5900::bios[call], call);
 
 	ORBIS_EEDIAG(OrbisEEDiag::syscalls[call]++); // PS5 port (vk-285-100)
+
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (call == 0x2b)
+		PS4ThreadHandover();
+#endif
 
 	// PS5 port (vk-285-102): GetThreadId from the cache while the thread can't have changed (OrbisEEHle.h).
 	if (call == 0x2f && OrbisTidSyscall())

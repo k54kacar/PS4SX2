@@ -11,6 +11,9 @@
 #include "COP0.h"
 #include "R5900OpcodeTables.h"
 #include "iR5900.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/WaitSkipPS4.h"
+#endif
 
 namespace Interp = R5900::Interpreter::OpcodeImpl::COP0;
 using namespace x86Emitter;
@@ -82,16 +85,31 @@ void recTLBP() { recCall(Interp::TLBP); }
 void recTLBWI() { recCall(Interp::TLBWI); }
 void recTLBWR() { recCall(Interp::TLBWR); }
 
+// (AI-assisted) recBranchCall asks for an event test before the call, whatever the instruction then finds. With
+// the marker-controlled status_events the instruction itself asks for the test, and only when it is needed.
+static void recStatusBranchCall(void (*func)())
+{
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (PS4WaitSkip::s_on.status_events)
+	{
+		recCall(func);
+		g_branch = 2;
+		return;
+	}
+#endif
+	recBranchCall(func);
+}
+
 void recERET()
 {
-	recBranchCall(Interp::ERET);
+	recStatusBranchCall(Interp::ERET);
 }
 
 void recEI()
 {
 	// must branch after enabling interrupts, so that anything
 	// pending gets triggered properly.
-	recBranchCall(Interp::EI);
+	recStatusBranchCall(Interp::EI);
 }
 
 void recDI()

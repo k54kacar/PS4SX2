@@ -28,6 +28,7 @@
 #include "ps4/core/RecTimesPS4.h"
 #if defined(PCSX2_PS4_VM_BOOT)
 #include "ps4/core/SMCCheckPS4.h"
+#include "ps4/core/WaitSkipPS4.h"
 #endif
 #if defined(PCSX2_PS4_VM_EE_BLOCK_PROFILE)
 #include "ps4/core/EEHotspotsPS4.h"
@@ -1688,17 +1689,48 @@ static u32 scaleblockcycles()
 	return scaled;
 }
 
+#if defined(PCSX2_PS4_VM_BOOT)
+extern bool PS4RunVif1WhileWaiting(u64 latest); // R5900.cpp
+#endif
+
+// config: the timeout counter's register (5 bits), its limit's register (5), cycles of one round (16), the
+// register with the polled address (5), and whether the loop polls only the STR bit of that address.
 static void PS4FastForwardMultiBlockWait(u32 config)
 {
 	const u32 counter_reg = config & 31;
 	const u32 limit_reg = (config >> 5) & 31;
-	const u32 loop_cycles = config >> 10;
-	if (loop_cycles == 0 || cpuRegs.nextEventCycle <= cpuRegs.cycle)
+	const u32 loop_cycles = (config >> 10) & 0xffff;
+	if (loop_cycles == 0)
 		return;
 
 	const u64 counter = cpuRegs.GPR.r[counter_reg].UD[0];
 	const u64 limit = cpuRegs.GPR.r[limit_reg].UD[0];
 	if (counter > limit)
+		return;
+
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (PS4WaitSkip::s_on.vif1_wait)
+	{
+		// (AI-assisted) Up to and including the round in which the next event is due, as the loop itself would run,
+		// so that one event test is enough. (Rounded down, as below, the test came a round too early every time:
+		// nothing was due yet, and the loop's next round needed a second one.)
+		const u64 rounds_left = std::min<u64>(limit - counter + 1, 1u << 20);
+		const u64 start = cpuRegs.cycle;
+		const u64 latest = start + rounds_left * loop_cycles;
+		const bool vif1 = (config >> 31) != 0 && cpuRegs.GPR.r[(config >> 26) & 31].UL[0] == 0x10009000;
+		if ((!vif1 || PS4RunVif1WhileWaiting(latest)) && cpuRegs.nextEventCycle > cpuRegs.cycle)
+			cpuRegs.cycle = std::min(cpuRegs.nextEventCycle, latest);
+
+		const u64 rounds = (cpuRegs.cycle - start + loop_cycles - 1) / loop_cycles;
+		cpuRegs.GPR.r[counter_reg].UD[0] = counter + rounds;
+		cpuRegs.cycle = start + rounds * loop_cycles;
+		g_ps4_multiblock_wait_runs += rounds != 0;
+		g_ps4_multiblock_wait_iterations += rounds;
+		return;
+	}
+#endif
+
+	if (cpuRegs.nextEventCycle <= cpuRegs.cycle)
 		return;
 
 	const u64 event_iterations = (cpuRegs.nextEventCycle - cpuRegs.cycle) / loop_cycles;
@@ -1914,6 +1946,15 @@ static void iBranchTest(u32 newpc)
 	{
 		xADD(ptr64[&cpuRegs.cycle], scaleblockcycles());
 		xFastCall((void*)PS4FastForwardMultiBlockWait, s_ps4_multiblock_wait_config);
+#if defined(PCSX2_PS4_VM_BOOT)
+		if (PS4WaitSkip::s_on.vif1_wait)
+		{
+			// (AI-assisted) As below: an event test only when one is due, otherwise the loop's next round.
+			xMOV(rax, ptr64[&cpuRegs.cycle]);
+			xSUB(rax, ptr64[&cpuRegs.nextEventCycle]);
+			recBlocks.Link(HWADDR(newpc), xJcc32(Jcc_Signed));
+		}
+#endif
 		xJMP((void*)DispatcherEvent);
 	}
 	else if (EmuConfig.Speedhacks.WaitLoop && s_nBlockFF && newpc == s_branchTo)
@@ -3281,7 +3322,9 @@ StartRecomp:
 		{
 			const u32 loop_cycles = (s_nEndBlock - s_branchTo) / 4 + 1;
 			s_ps4_multiblock_wait = true;
-			s_ps4_multiblock_wait_config = counter_reg | (limit_reg << 5) | (loop_cycles << 10);
+			s_ps4_multiblock_wait_config = counter_reg | (limit_reg << 5) | (loop_cycles << 10) | (base_reg << 26);
+			if ((load & 0xffff) == 0 && (mask & 0xffff) == 0x100) // (AI-assisted) STR of a DMA channel's CHCR
+				s_ps4_multiblock_wait_config |= 1u << 31;
 			++g_ps4_multiblock_wait_blocks;
 		}
 	}

@@ -5,6 +5,7 @@
 
 #include "pcsx2/OrbisEEHle.h"
 #include "common/Pcsx2Defs.h"
+#include "ps4/core/WaitSkipPS4.h"
 
 #include <atomic>
 
@@ -41,3 +42,8 @@ u64 g_orbis_tid_checks = 0;
 u64 g_orbis_tid_mismatches = 0;
 u64 g_orbis_eret_skips = 0;
 u64 g_orbis_eret_block[4] = {};
+
+PS4WaitSkip::Settings PS4WaitSkip::s_on;
+PS4WaitSkip::Counters PS4WaitSkip::s_count;
+PS4WaitSkip::BusyPoll PS4WaitSkip::s_ipu;
+PS4WaitSkip::IdleThreads PS4WaitSkip::s_threads;
