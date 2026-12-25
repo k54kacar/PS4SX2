@@ -164,6 +164,7 @@ namespace PS4Theme
 			MoveBackdropArt,
 			MovePause,
 			MovePauseRow,
+			MoveSlot, // the picture of another save state
 			MotionCount,
 		};
 
@@ -206,6 +207,7 @@ namespace PS4Theme
 
 			bool card = false; // Stage: where the paused game picture is, in canvas units
 			float card_x = 0, card_y = 0, card_w = 0, card_h = 0;
+			std::string slot_shown; // save state slot whose picture is on screen
 		};
 		State s;
 
@@ -325,7 +327,7 @@ namespace PS4Theme
 			picture.missing = false;
 			ArtRequest request;
 			request.kind = kind;
-			(kind == Art::Cover ? request.file : request.serial) = name;
+			(kind == Art::Cover || kind == Art::SaveState ? request.file : request.serial) = name;
 			request.height = height;
 			request.key = std::move(key);
 			s.source->Request(std::move(request));
@@ -1447,6 +1449,66 @@ namespace PS4Theme
 			return hints;
 		}
 
+		// The rows Save state and Load state: the picture of the chosen slot in the place x, y, w, h, with its number.
+		// over_game: the paused game is already there and stays when the slot is empty.
+		void DrawSlotPicture(Canvas& c, const Pause& p, float x, float y, float w, float h, bool over_game)
+		{
+			const unsigned slot = std::min(std::max(p.row == RowSaveState ? p.save_slot : p.load_slot, 1u), 5u);
+			const std::string &when = p.slots[slot - 1], &picture = p.slot_pictures[slot - 1];
+			const std::string shown = std::to_string(slot) + picture;
+			if (s.slot_shown != shown)
+			{
+				s.slot_shown = shown;
+				Restart(MoveSlot, 0.0f);
+			}
+			ImTextureData* const texture = when.empty() || picture.empty() ? nullptr : GetPicture(Art::SaveState, picture, 0);
+			const bool waiting = !texture && !when.empty() && !picture.empty() && s.live;
+			const float in = waiting ? s.motion[MoveSlot] : Ease(MoveSlot, 1.0f, 14.0f);
+			if (!over_game)
+				c.Rect(x, y, w, h, Rgb(0x10141c));
+			if (!when.empty())
+			{
+				if (over_game)
+					c.Rect(x, y, w, h, Rgb(0x10141c, in));
+				if (texture)
+					c.Image(texture, x, y, w, h, in, 0, false);
+				else if (!waiting)
+					c.Text("This save state has no picture", x + w * 0.5f, y + h * 0.5f, 30, Rgb(0xc6cedb), Center, w - 40);
+			}
+			c.GradV(x, y + h - 170, w, 170, Rgb(0x000000, 0.0f), Rgb(0x000000, 0.82f));
+			c.Rect(x + 24, y + h - 92, 68, 68, Rgb(0xffffff), 12);
+			c.Text(std::to_string(slot), x + 58, y + h - 41, 48, Rgb(0x141821), Center | Bold);
+			c.Text(when.empty() ? "Empty" : "Saved " + when, x + 114, y + h - 46, 36, Rgb(0xffffff), Bold, w - 138);
+		}
+		// All five slots, the chosen one with a frame. 884 wide, 128 high.
+		void DrawSlotRow(Canvas& c, const Pause& p, float left, float y)
+		{
+			const ImU32 white = Rgb(0xffffff), dark = Rgb(0x141821), soft = Rgb(0xc6cedb);
+			const unsigned chosen = p.row == RowSaveState ? p.save_slot : p.load_slot;
+			for (unsigned i = 1; i <= 5; i++)
+			{
+				const float x = left + static_cast<float>(i - 1) * 180;
+				const bool on = i == chosen, used = !p.slots[i - 1].empty();
+				const std::string when = used ? p.slots[i - 1] : "Empty";
+				ImTextureData* const picture = used ? GetPicture(Art::SaveState, p.slot_pictures[i - 1], 128) : nullptr;
+				if (on)
+					c.Rect(x - 6, y - 6, 176, 140, white, 14);
+				c.Rect(x, y, 164, 128, on ? white : Rgb(0x2b3240, used ? 1.0f : 0.75f), 10);
+				if (!picture)
+				{
+					c.Text(std::to_string(i), x + 82, y + 66, 50, on ? dark : used ? white : Rgb(0x8f9aab), Center | Bold);
+					c.Text(when, x + 82, y + 108, 24, on ? dark : soft, Center, 156);
+					continue;
+				}
+				c.Image(picture, x, y, 164, 128, 1.0f, 10);
+				c.GradV(x, y + 62, 164, 58, Rgb(0x000000, 0.0f), Rgb(0x000000, 0.85f));
+				c.Rect(x, y + 119, 164, 9, Rgb(0x000000, 0.85f));
+				c.Rect(x + 8, y + 8, 40, 40, on ? white : Rgb(0x141821, 0.85f), 8);
+				c.Text(std::to_string(i), x + 28, y + 38, 30, on ? dark : white, Center | Bold);
+				c.Text(when, x + 82, y + 118, 24, white, Center, 156);
+			}
+		}
+
 		// The page around the card; the game picture itself is already on screen underneath.
 		void AroundCard(Canvas& c, const float card[4], const Game& game)
 		{
@@ -1485,6 +1547,10 @@ namespace PS4Theme
 			AroundCard(c, card, game);
 			if (!live_card)
 				Screenshot(c, game, Art::Screenshot, card[0], card[1], card[2], card[3], 0);
+			if (IsSlotRow(p.row))
+				DrawSlotPicture(c, p, card[0], card[1], card[2], card[3], true);
+			else
+				s.slot_shown.clear();
 			FadeScope fade(c, s.motion[MovePause]);
 			c.Text(p.title, 96, 176, 44, white, Bold, 780);
 			c.Text("Paused", 96, 222, 28, soft);
@@ -1505,17 +1571,7 @@ namespace PS4Theme
 					c.Text(value, 846, y + 44, 26, soft, Right, 480);
 			}
 			if (IsSlotRow(p.row))
-			{
-				const unsigned chosen = p.row == RowSaveState ? p.save_slot : p.load_slot;
-				for (unsigned i = 1; i <= 5; i++)
-				{
-					const float x = 940 + static_cast<float>(i - 1) * 180;
-					const bool on = i == chosen, used = !p.slots[i - 1].empty();
-					c.Rect(x, 822, 164, 128, on ? white : Rgb(0x2b3240, used ? 1.0f : 0.75f), 12);
-					c.Text(std::to_string(i), x + 82, 888, 50, on ? dark : used ? white : Rgb(0x8f9aab), Center | Bold);
-					c.Text(used ? p.slots[i - 1] : "Empty", x + 82, 930, 24, on ? dark : soft, Center, 156);
-				}
-			}
+				DrawSlotRow(c, p, 940, 822);
 			c.Text(p.status, 96, 962, 26, Rgb(StageLook.own), Bold, 1728);
 			c.Hints(PauseHints(p), 96, 1024, white, dark);
 		}
@@ -1525,6 +1581,14 @@ namespace PS4Theme
 			const Look& t = IndexLook;
 			const ImU32 white = Rgb(0xffffff), ground = Rgb(t.ground);
 			const float x = -700 * (1.0f - Ease(MovePause, 1.0f, 14.0f));
+			if (IsSlotRow(p.row))
+			{
+				c.Rect(700 + x, 0, W - 700 - x, H, Rgb(0x000000, 0.72f));
+				DrawSlotPicture(c, p, 870, 130, 880, 660, false);
+				DrawSlotRow(c, p, 870, 822);
+			}
+			else
+				s.slot_shown.clear();
 			c.Rect(x, 0, 700, H, ground);
 			c.Text(p.title, x + 64, 96, 38, white, Bold, 580);
 			c.Text("Paused", x + 64, 138, 26, Rgb(t.mute));
@@ -1556,6 +1620,13 @@ namespace PS4Theme
 			c.GradH(0, 0, 1300, H, Rgb(0x081028, 0.86f * open), Rgb(0x081028, 0.0f));
 			FadeScope fade(c, open);
 			c.Text(p.title, 96, 104, 38, white, Plain, 1300);
+			if (IsSlotRow(p.row))
+			{
+				DrawSlotPicture(c, p, 940, 130, 880, 660, false);
+				DrawSlotRow(c, p, 940, 822);
+			}
+			else
+				s.slot_shown.clear();
 			for (unsigned i = 0; i < PauseRowCount; i++)
 			{
 				const unsigned row = PauseOrder[i];
@@ -1755,6 +1826,7 @@ namespace PS4Theme
 	{
 		s.moving[MovePause] = s.moving[MovePauseRow] = s.moving[MovePanel] = s.moving[MoveSettings] = false;
 		s.card = false;
+		s.slot_shown.clear();
 	}
 
 	void ReleaseArt()
@@ -1773,6 +1845,13 @@ namespace PS4Theme
 		s.has_backdrop = false;
 		s.shown = s.previous = Game{};
 		s.wanted.clear();
+	}
+
+	ImTextureData* SlotPicture(const std::string& name)
+	{
+		s.live = false;
+		UpdatePictures();
+		return GetPicture(Art::SaveState, name, 0);
 	}
 
 	unsigned ArtTextureCount()

@@ -2,7 +2,7 @@
 // (AI-assisted) Save state slots of a game, shared by the emulator menu (main.cpp) and the Game
 // settings page (SettingsPS4.cpp, also opened from the library for a game that is not running).
 // The files are PCSX2's own slot files in /data/PS4SX2/sstates: "<serial> (<crc>).NN.p2s", plus
-// "<...>.p2s.backup" for the state the last save replaced. CPU thread.
+// "<...>.p2s.backup" for the state the last save replaced and "<...>.p2s.bmp" for the slot's picture. CPU thread.
 #pragma once
 
 #include "VMManager.h"
@@ -86,7 +86,21 @@ namespace PS4SaveStates
 		                              fmt::format("Slot {} is empty.", slot);
 	}
 
-	// Deletes the slot file and its backup. False with a message when the slot is empty or a file stays.
+	// The game picture that was saved with the slot, as the menus ask for it: "<file>?<time>", so a new picture is not
+	// mistaken for the old one. Empty when there is none, or when the state has been replaced without a new picture.
+	inline std::string PictureFile(const std::string& state_path) { return state_path.empty() ? std::string() : state_path + ".bmp"; }
+	inline std::string SlotPicture(const Game& game, unsigned slot)
+	{
+		struct stat state = {}, picture = {};
+		if (!SlotUsed(game, slot, &state))
+			return {};
+		const std::string file = PictureFile(SlotPath(game, slot));
+		if (stat(file.c_str(), &picture) != 0 || picture.st_size <= 0 || picture.st_mtime < state.st_mtime)
+			return {};
+		return fmt::format("{}?{}", file, static_cast<long long>(picture.st_mtime));
+	}
+
+	// Deletes the slot file, its picture and its backup. False with a message when the slot is empty or a file stays.
 	inline bool DeleteSlot(const Game& game, unsigned slot, std::string* message)
 	{
 		const std::string path = SlotPath(game, slot);
@@ -100,6 +114,8 @@ namespace PS4SaveStates
 		const int error = removed ? 0 : errno;
 		const std::string backup = path + ".backup";
 		unlink(backup.c_str()); // may not exist
+		if (removed)
+			unlink(PictureFile(path).c_str()); // the same
 		if (message)
 			*message = removed ? fmt::format("Slot {} deleted.", slot) :
 			                     fmt::format("Could not delete slot {} ({}).", slot, std::strerror(error));

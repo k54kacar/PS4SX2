@@ -171,6 +171,7 @@ namespace PS4Theme
 		unsigned save_slot = 1;
 		unsigned load_slot = 1;
 		std::string slots[5]; // "5 min ago", empty when the slot is empty
+		std::string slot_pictures[5]; // "<picture file>?<time>", empty when the slot has no picture
 		std::string status;
 		int minutes = -1;
 	};
@@ -192,11 +193,12 @@ namespace PS4Theme
 		Logo,
 		Screenshot,
 		Screenshot2,
+		SaveState,
 	};
 	struct ArtRequest
 	{
 		Art kind = Art::Cover;
-		std::string file;   // Cover: the image file
+		std::string file;   // Cover: the image file; SaveState: the same with "?<time>" behind it
 		std::string serial; // the others: SLES-51156
 		int height = 0;     // scale down to this height; 0 keeps the size
 		std::string key;
@@ -243,5 +245,7 @@ namespace PS4Theme
 	bool Animating(); // something still moved in the last frame, draw another one
 	void ResetPause();
 	void ReleaseArt(); // frees every picture
+	// For the Classic menu, which draws itself: a slot's picture, null while there is none. Once for each frame.
+	ImTextureData* SlotPicture(const std::string& name);
 	unsigned ArtTextureCount();
 } // namespace PS4Theme

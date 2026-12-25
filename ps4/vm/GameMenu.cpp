@@ -257,7 +257,7 @@ namespace PS4GameMenu
 		PS4Theme::Game s_launched;     // the started game, for the loading screen and the pause menu
 		unsigned s_continue_slot = 0;
 		std::string s_continue_text;
-		std::array<std::string, 5> s_in_game_slots;
+		std::array<std::string, 5> s_in_game_slots, s_in_game_slot_pictures;
 		bool s_in_game_shown = false;
 		bool s_in_game_art = false; // the pause menu has loaded pictures
 		bool s_time_zone_known = false;
@@ -2328,13 +2328,17 @@ namespace PS4GameMenu
 
 	void RedrawInGame()
 	{
-		if (s_theme == PS4Theme::Id::Classic || !s_gs_animating.load(std::memory_order_relaxed) || (!s_in_game_shown && !PS4Settings::IsOpen()))
+		if (!s_gs_animating.load(std::memory_order_relaxed) || (!s_in_game_shown && (s_theme == PS4Theme::Id::Classic || !PS4Settings::IsOpen())))
 			return;
 		MTGS::RunOnGSThread([]() { GSPresentCurrentFrame(); });
 		MTGS::WaitGS(false);
 	}
 
-	void SetInGameSlots(std::array<std::string, 5> when) { s_in_game_slots = std::move(when); }
+	void SetInGameSlots(std::array<std::string, 5> when, std::array<std::string, 5> pictures)
+	{
+		s_in_game_slots = std::move(when);
+		s_in_game_slot_pictures = std::move(pictures);
+	}
 
 	bool Render()
 	{
@@ -2569,6 +2573,28 @@ namespace PS4GameMenu
 				}
 				if (action)
 					draw->AddText(font, 20.0f * scale, point(1580, y + 20), selected ? white : muted, action);
+			}
+			// (AI-assisted) The picture of the chosen slot, over the empty part of the rows above it.
+			s_gs_animating.store(false, std::memory_order_relaxed);
+			if (selected_row == RowSaveState || selected_row == RowLoadState)
+			{
+				const unsigned slot = std::clamp(selected_row == RowSaveState ? save_slot : load_slot, 1u, SaveStateSlots);
+				if (const std::string& name = s_gs_pause.slot_pictures[slot - 1]; !name.empty())
+				{
+					StepThemeTime();
+					ImTextureData* const picture = PS4Theme::SlotPicture(name);
+					s_gs_time_set = false;
+					s_gs_animating.store(PS4Theme::Animating(), std::memory_order_relaxed); // until it is loaded
+					if (picture && picture->Width > 0 && picture->Height > 0)
+					{
+						constexpr float right = 1540.0f, top = 200.0f, height = 262.0f;
+						const float left = right - std::min(466.0f, height * static_cast<float>(picture->Width) / static_cast<float>(picture->Height));
+						draw->AddRectFilled(point(left - 4, top - 4), point(right + 4, top + height + 4), accent, 6.0f * scale);
+						draw->AddImage(picture->GetTexRef(), point(left, top), point(right, top + height));
+						draw->AddRectFilled(point(left + 10, top + 10), point(left + 54, top + 54), IM_COL32(4, 19, 34, 225), 8.0f * scale);
+						draw->AddText(font, 32.0f * scale, point(left + 23, top + 15), white, std::to_string(slot).c_str());
+					}
+				}
 			}
 			if (!state_status.empty())
 				draw->AddText(font, 20.0f * scale, point(138, 818), IM_COL32(120, 214, 140, 255), state_status.c_str());
@@ -2884,6 +2910,7 @@ namespace PS4GameMenu
 				pause.save_slot = save_slot;
 				pause.load_slot = load_slot;
 				std::copy(s_in_game_slots.begin(), s_in_game_slots.end(), std::begin(pause.slots));
+				std::copy(s_in_game_slot_pictures.begin(), s_in_game_slot_pictures.end(), std::begin(pause.slot_pictures));
 				pause.minutes = LocalMinutes();
 				std::lock_guard<std::mutex> lock(s_in_game_text_mutex);
 				pause.status = s_in_game_status;
@@ -2902,7 +2929,12 @@ namespace PS4GameMenu
 		}
 		// Paused emulation produces no VSync. Queue the redraw on the GS thread
 		// so every value change is visible immediately in the panel.
-		MTGS::RunOnGSThread([]() {
+		const bool closed = !visible && s_in_game_shown;
+		s_in_game_shown = visible;
+		MTGS::RunOnGSThread([closed, pictures = visible ? s_in_game_slot_pictures : std::array<std::string, 5>{}]() {
+			if (closed)
+				PS4Theme::ReleaseArt(); // the pictures of the save states
+			std::copy(pictures.begin(), pictures.end(), std::begin(s_gs_pause.slot_pictures));
 			GSPresentCurrentFrame();
 		});
 		MTGS::WaitGS(false);

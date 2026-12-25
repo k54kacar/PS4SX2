@@ -40,6 +40,7 @@
 #include "Counters.h"
 #include "InGameMenuState.h"
 #include "SaveStateSlotsPS4.h"
+#include "StatePicturePS4.h"
 #include "fmt/format.h"
 #include <ctime>
 #include "ps4/core/IPUProfilePS4.h"
@@ -301,15 +302,15 @@ static unsigned s_pending_leave_row = 0;
 
 static void PublishGameMenu()
 {
-	if (PS4GameMenu::Themed())
+	std::array<std::string, 5> when, pictures;
+	static_assert(std::tuple_size_v<decltype(when)> == PS4SaveStates::SlotCount);
+	const PS4SaveStates::Game game = PS4SaveStates::RunningGame();
+	for (unsigned slot = 1; slot <= PS4SaveStates::SlotCount; slot++)
 	{
-		std::array<std::string, 5> when;
-		static_assert(std::tuple_size_v<decltype(when)> == PS4SaveStates::SlotCount);
-		const PS4SaveStates::Game game = PS4SaveStates::RunningGame();
-		for (unsigned slot = 1; slot <= PS4SaveStates::SlotCount; slot++)
-			when[slot - 1] = PS4SaveStates::SlotWhen(game, slot);
-		PS4GameMenu::SetInGameSlots(std::move(when));
+		when[slot - 1] = PS4SaveStates::SlotWhen(game, slot);
+		pictures[slot - 1] = PS4SaveStates::SlotPicture(game, slot);
 	}
+	PS4GameMenu::SetInGameSlots(std::move(when), std::move(pictures));
 	PS4GameMenu::SetInGameStateText(DescribeStateSlot(s_save_slot), DescribeStateSlot(s_load_slot), s_state_status);
 	PS4GameMenu::SetInGameMenu(s_game_menu_open, s_game_menu_selection, s_game_upscale, s_max_game_upscale,
 		s_game_aspect, s_game_show_performance_overlay, s_save_slot, s_load_slot);
@@ -321,12 +322,24 @@ static void SaveStateToCurrentSlot()
 	s_state_status = fmt::format("Saving to slot {}...", slot);
 	PublishGameMenu();
 	const auto t0 = Common::Timer::GetCurrentValue();
+	// The game picture for the menus, without the menu over it and in the shape it has on the TV.
+	std::vector<u32> pixels;
+	u32 width = 0, height = 0;
+	const bool copied = MTGS::SaveMemorySnapshot(s_game_aspect == 0 ? 854 : 640, 480, true, true, &width, &height, &pixels);
+	const double picture_ms = Common::Timer::ConvertValueToMilliseconds(Common::Timer::GetCurrentValue() - t0);
 	std::string error;
 	VMManager::SaveStateToSlot(static_cast<s32>(slot), false,
 		[&error](const std::string& message) { error = message.empty() ? "unknown error" : message; });
 	const double ms = Common::Timer::ConvertValueToMilliseconds(Common::Timer::GetCurrentValue() - t0);
 	if (error.empty())
+	{
 		s_state_status = fmt::format("Saved to slot {}.", slot);
+		const std::string file = PS4SaveStates::PictureFile(StateSlotPath(slot));
+		const bool written = copied && PS4StatePicture::Write(file, pixels, width, height);
+		if (!written)
+			unlink(file.c_str()); // no picture is better than the one of the state that was replaced
+		ProbeLog("Save state picture: %ux%u copied=%d written=%d (copy %.0f ms)\n", width, height, copied ? 1 : 0, written ? 1 : 0, picture_ms);
+	}
 	else
 		s_state_status = fmt::format("Save failed: {}", error);
 	ProbeLog("Save state: slot=%u %s (%.0f ms) file=%s\n", slot, error.empty() ? "saved" : error.c_str(), ms,

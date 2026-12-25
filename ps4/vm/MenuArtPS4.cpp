@@ -93,6 +93,12 @@ namespace PS4MenuArt
 				if (!ReadLocalFile(request.file, data) || !Decode(data, result))
 					ProbeLog("Menu art: unreadable cover %s\n", request.file.c_str());
 			}
+			else if (request.kind == PS4Theme::Art::SaveState)
+			{
+				const std::string file = request.file.substr(0, request.file.rfind('?'));
+				if (!ReadLocalFile(file, data) || !Decode(data, result))
+					ProbeLog("Menu art: unreadable save state picture %s\n", file.c_str());
+			}
 			else if (const std::string base = OplName(request.serial); !base.empty())
 			{
 				const char* suffix = request.kind == PS4Theme::Art::Background ? "_BG" :

@@ -33,7 +33,8 @@ namespace PS4GameMenu
 	// "Loading slot 2, saved 3 h ago"
 	const std::string& ContinueText();
 	// Age of each slot ("3 h ago", empty when unused), shown with the next SetInGameMenu.
-	void SetInGameSlots(std::array<std::string, 5> when);
+	// pictures: "<picture file>?<time>" of each slot, empty when it has none.
+	void SetInGameSlots(std::array<std::string, 5> when, std::array<std::string, 5> pictures);
 	// One step up (-1) or down (1) in the pause menu; the themes have their own order of rows.
 	unsigned StepInGameRow(unsigned row, int direction);
 	// Cross, Square, L2 and R2 on a settings page of a theme. False when none of them was pressed.

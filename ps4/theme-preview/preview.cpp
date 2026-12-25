@@ -97,8 +97,8 @@ namespace
 			m_queue.pop_front();
 			result = {};
 			result.key = request.key;
-			std::string file = request.file;
-			if (request.kind != Art::Cover)
+			std::string file = request.file.substr(0, request.file.rfind('?'));
+			if (request.kind != Art::Cover && request.kind != Art::SaveState)
 			{
 				const char* suffix = request.kind == Art::Background ? "_BG" : request.kind == Art::Logo ? "_LGO" :
 				                     request.kind == Art::Screenshot ? "_SCR" : "_SCR2";
@@ -459,6 +459,9 @@ int main(int argc, char** argv)
 	pause.save_slot = pause.load_slot = 2;
 	pause.slots[0] = "5 days ago";
 	pause.slots[1] = "3 h ago";
+	pause.slots[3] = "9 days ago";
+	pause.slot_pictures[1] = s_art + "/SLES_511.56_SCR.png?1"; // slot 4: saved without a picture
+	pause.slot_pictures[0] = s_art + "/SLES_511.56_SCR2.png?1";
 	pause.minutes = 20 * 60 + 14;
 
 	const std::string only = argc > 6 ? argv[6] : "";
@@ -540,15 +543,12 @@ int main(int argc, char** argv)
 					Finish(false);
 			}
 		}
-		pause.row = 5;
-		pause.status = "Press Square again to delete slot 2.";
-		{
-			float rect[4] = {0, 0, 1920, 1080};
+		const auto pause_shot = [&](const std::string& file, unsigned row, unsigned slot, float left, float right) {
+			pause.row = row;
+			pause.save_slot = pause.load_slot = slot;
 			for (int i = 0; i < 60; i++)
 			{
-				rect[0] = rect[1] = 0;
-				rect[2] = 1920;
-				rect[3] = 1080;
+				float rect[4] = {left, 0, right, 1080};
 				s_now += 1.0 / 60.0;
 				SetTime(s_now);
 				PlacePausedGame(theme, rect);
@@ -557,8 +557,13 @@ int main(int argc, char** argv)
 					s_screen = game_picture(rect);
 				Finish(i == 59);
 			}
-			SavePng(s_out + "/" + name + "-16-pause-load-wide.png", s_screen, Width, Height);
-		}
+			SavePng(s_out + "/" + name + "-" + file + ".png", s_screen, Width, Height);
+		};
+		pause_shot("19-pause-save", 4, 2, 240, 1680);
+		pause_shot("20-pause-load-no-picture", 5, 4, 240, 1680);
+		pause_shot("21-pause-save-empty", 4, 3, 240, 1680);
+		pause.status = "Press Square again to delete slot 2.";
+		pause_shot("16-pause-load-wide", 5, 2, 0, 1920);
 		pause.status.clear();
 		{
 			const float rect[4] = {240, 0, 1680, 1080};
@@ -578,6 +583,44 @@ int main(int argc, char** argv)
 
 	// Random use: every page, theme and dialog, with fast scrolling. Looks for crashes, runaway textures and
 	// frames that ask for more drawing than the PS4 buffers hold.
+	// The same for the pause menu: slots, pictures that are not there, themes, closing in between.
+	if (only.empty() || only == "stress")
+	{
+		std::mt19937 random(20261226);
+		const std::string found[] = {s_art + "/SLES_511.56_SCR.png", s_art + "/SLES_511.56_SCR2.png", s_art + "/none.bmp"};
+		const unsigned before = s_files.destroyed;
+		unsigned most = 0, version = 0;
+		for (int i = 0; i < 4000; i++)
+		{
+			const unsigned dice = random() % 100;
+			if (dice < 2)
+				pause.theme = static_cast<Id>(random() % 3);
+			else if (dice < 4)
+			{
+				ReleaseArt();
+				ResetPause();
+			}
+			else if (dice < 12)
+				pause.row = random() % PauseRowCount;
+			else if (dice < 24)
+				(random() % 2 ? pause.save_slot : pause.load_slot) = 1 + random() % 5;
+			else if (dice < 28)
+			{
+				const unsigned slot = random() % 5, kind = random() % 5;
+				pause.slots[slot] = kind == 0 ? "" : "just now";
+				pause.slot_pictures[slot] = kind < 2 ? "" : found[kind - 2] + "?" + std::to_string(++version);
+			}
+			float rect[4] = {240, 0, 1680, 1080};
+			s_now += 1.0 / 60.0;
+			SetTime(s_now);
+			PlacePausedGame(pause.theme, rect);
+			DrawPause(pause);
+			Finish(false);
+			most = std::max(most, ArtTextureCount());
+		}
+		ReleaseArt();
+		std::printf("pause stress: 4000 frames, at most %u pictures, %u freed, %u left\n", most, s_files.destroyed - before, ArtTextureCount());
+	}
 	if (only.empty() || only == "stress")
 	{
 		std::mt19937 random(20261224);
