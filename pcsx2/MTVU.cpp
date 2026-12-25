@@ -854,14 +854,16 @@ bool VU_Thread::IsDone()
 	return GetReadPos() == GetWritePos();
 }
 
-void VU_Thread::WaitVU()
+__noinline void VU_Thread::WaitVU() // not inline: its return address tells who waited
 {
 	MTVU_LOG("MTVU - WaitVU!");
 	FlushKick(); // vk-285-84: WaitForEmpty takes a spinning or sleeping thread as done
 	const unsigned long long t0 = __builtin_ia32_rdtsc(); // eerec-281
 	OrbisEEWaitScope orbis_wait(PS4EEWait::VU1); // vk-285-8
 	semaEvent.WaitForEmpty();
-	g_orbis_ee_waitvu_ticks += __builtin_ia32_rdtsc() - t0;
+	const unsigned long long ticks = __builtin_ia32_rdtsc() - t0;
+	g_orbis_ee_waitvu_ticks += ticks;
+	PS4EEWait::WaitedForVU1(__builtin_return_address(0), ticks);
 }
 
 void VU_Thread::ExecuteVU(u32 vu_addr, u32 vif_top, u32 vif_itop, u32 fbrst)

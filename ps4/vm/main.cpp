@@ -41,6 +41,7 @@
 #include "InGameMenuState.h"
 #include "SaveStateSlotsPS4.h"
 #include "StatePicturePS4.h"
+#include "ps4/core/FileInMemoryPS4.h"
 #include "fmt/format.h"
 #include <ctime>
 #include "ps4/core/IPUProfilePS4.h"
@@ -615,6 +616,9 @@ static __noinline void HostPollNow()
 		if (const PS4ShaderCompiler::Times shaders = PS4ShaderCompiler::TakeTimes(); shaders.shaders != 0)
 			ProbeLog("New shaders: count=%u ms=%.1f longest_ms=%.1f (the GS thread waits for these)\n",
 				shaders.shaders, shaders.total_ms, shaders.longest_ms);
+		if (const u32 memory = PS4ShaderFile::s_from_memory.exchange(0), disk = PS4ShaderFile::s_from_disk.exchange(0); memory + disk != 0)
+			ProbeLog("Shader file: from_memory=%u from_disk=%u disk_ms=%.1f longest_ms=%.1f\n", memory, disk,
+				PS4ShaderFile::s_disk_ticks.exchange(0) / 1.6e6, PS4ShaderFile::s_disk_longest.exchange(0) / 1.6e6);
 		ProbeLog("VTLB cached access sites compiled: quad_reads=%llu writes=%llu (not runtime calls)\n",
 			static_cast<unsigned long long>(g_ps4_vtlb_cached_quad_reads),
 			static_cast<unsigned long long>(g_ps4_vtlb_cached_writes));
@@ -654,6 +658,18 @@ static __noinline void HostPollNow()
 				longest(PS4EEWait::VU1), longest(PS4EEWait::GS), longest(PS4EEWait::Frames), longest(PS4EEWait::Ring), longest(PS4EEWait::Limiter), longest(PS4EEWait::Disc));
 			for (PS4EEWait::Time& time : PS4EEWait::s_times)
 				time = {};
+			// The same waits for VU1 by the code that asked for them (addresses for live-logs/vu1_waits.py).
+			if (PS4EEWait::s_vu1_places[0].address)
+			{
+				std::string places;
+				for (PS4EEWait::Place& place : PS4EEWait::s_vu1_places)
+				{
+					if (place.address)
+						places += fmt::format(" {:x}={:.1f}", reinterpret_cast<uintptr_t>(place.address), rate(place.ticks) / 1.6e6);
+					place = {};
+				}
+				ProbeLog("EE waits for VU1: ms_per_s by caller%s\n", places.c_str());
+			}
 			if (PS4EEEventProfile::s_sampling.enabled)
 			{
 				const auto& due = waits.due;

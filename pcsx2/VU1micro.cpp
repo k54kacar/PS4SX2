@@ -8,6 +8,9 @@
 #include <cmath>
 #include "VUmicro.h"
 #include "MTVU.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "OrbisEEProf.h"
+#endif
 
 #ifdef PCSX2_DEBUG
 u32 vudump = 0;
@@ -26,6 +29,9 @@ void vu1Finish(bool add_cycles) {
 		//if (VU0.VI[REG_VPU_STAT].UL & 0x100) DevCon.Error("MTVU: VU0.VI[REG_VPU_STAT].UL & 0x100");
 		if (INSTANT_VU1 || add_cycles)
 		{
+#if defined(PCSX2_PS4_VM_BOOT)
+			PS4EEWait::s_vu1_place = __builtin_return_address(0);
+#endif
 			vu1Thread.WaitVU();
 		}
 		vu1Thread.Get_MTVUChanges();

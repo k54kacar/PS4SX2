@@ -33,6 +33,31 @@ namespace PS4EEWait
 	};
 	inline Time s_times[None];
 	inline std::atomic<std::uint64_t> s_gs_since{0}; // since when the EE thread waits for the GS thread, 0 = it does not (CPUSamplerPS4.cpp)
+
+	// Which code waited for the VU1 thread (return addresses), for the log line "EE waits for VU1". EE thread only.
+	struct Place
+	{
+		const void* address = nullptr;
+		std::uint64_t ticks = 0;
+	};
+	inline Place s_vu1_places[8];
+	inline const void* s_vu1_place = nullptr; // set by a function that waits for its caller (vu1Finish)
+	inline void WaitedForVU1(const void* address, std::uint64_t ticks)
+	{
+		if (s_vu1_place)
+			address = s_vu1_place;
+		s_vu1_place = nullptr;
+		if (ticks < 16000) // 10 us
+			return;
+		for (Place& place : s_vu1_places)
+		{
+			if (place.address != address && place.address)
+				continue;
+			place.address = address;
+			place.ticks += ticks;
+			return;
+		}
+	}
 } // namespace PS4EEWait
 
 struct OrbisEEWaitScope
