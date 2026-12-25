@@ -496,7 +496,10 @@ __fi void vif1Interrupt()
 				}
 #if defined(PCSX2_PS4_VM_BOOT)
 				if (PS4Vif1NextStep()) // (AI-assisted)
+				{
+					vu1Thread.PS4Vif1SimplePackets();
 					continue;
+				}
 #endif
 				CPU_INT(DMAC_VIF1, g_vif1Cycles);
 			}
@@ -535,7 +538,10 @@ __fi void vif1Interrupt()
 				}
 #if defined(PCSX2_PS4_VM_BOOT)
 				if (PS4Vif1NextStep()) // (AI-assisted)
+				{
+					vu1Thread.PS4Vif1SimplePackets();
 					continue;
+				}
 #endif
 				CPU_INT(DMAC_VIF1, g_vif1Cycles);
 			}

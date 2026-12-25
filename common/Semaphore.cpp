@@ -205,7 +205,13 @@ void Threading::KernelSemaphore::Wait()
 #ifdef _WIN32
 	WaitForSingleObject(m_sema, INFINITE);
 #elif defined(PCSX2_PS4)
-	pxAssertRel(sceKernelWaitSema(m_sema, 1, nullptr) == 0, "PS4 kernel semaphore wait failed");
+	// (AI-assisted) A signal handler (the CPU sampler, CPUSamplerPS4.h) can end the wait early: SCE_KERNEL_ERROR_EINTR.
+	int result;
+	do
+	{
+		result = sceKernelWaitSema(m_sema, 1, nullptr);
+	} while (static_cast<u32>(result) == 0x80020004u);
+	pxAssertRel(result == 0, "PS4 kernel semaphore wait failed");
 #else
 	// A signal handler (the PS5 port's EE profiler, vk-285-8) makes sem_wait return EINTR without a post.
 	while (sem_wait(&m_sema) != 0 && errno == EINTR)

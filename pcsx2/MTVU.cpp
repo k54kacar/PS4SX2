@@ -962,6 +962,265 @@ void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* dat
 	m_orbis_unpacks++;
 }
 
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) A short route for the packets that a game sends by the thousand while it only waits for them
+// (PS4RunVif1WhileWaiting, R5900.cpp): a tag of a source chain with its two VIF codes, then its data. The title movie
+// of Silent Hill 2 sends ~350,000 of them a second, most with a single unpack of 1 to 16 quadwords, and each went twice
+// through vif1Interrupt, dmaGetAddr, vifTransfer and the code table.
+// Called where vif1Interrupt would start its next step, at that step's cycle (PS4Vif1NextStep has just checked that
+// nothing else is due). Takes a packet only if both its steps, and the start of the next one, come before anything else,
+// and if it holds nothing but unpacks (whole ones) and register codes; changes nothing for a packet it leaves to
+// vif1Interrupt. What it does take ends exactly as there: the same cycles, registers and records in the ring.
+void VU_Thread::PS4Vif1SimplePackets()
+{
+	const PS4WaitSkip::Vif1Run& run = PS4WaitSkip::s_vif1_run;
+	if (!run.active || !PS4WaitSkip::s_on.vif1_packets)
+		return;
+
+	// Nothing below changes any of these.
+	constexpr u32 chcr_mask = 1u | (3u << 2) | (1u << 6) | (1u << 7) | (1u << 8); // DIR, MOD, TTE, TIE, STR
+	constexpr u32 chcr_want = 1u | (static_cast<u32>(CHAIN_MODE) << 2) | (1u << 6) | (1u << 8);
+	if ((vif1ch.chcr._u32 & chcr_mask) != chcr_want || vif1.dmamode != VIF_CHAIN_MODE || vif1.done || (vif1.inprogress & 1) ||
+		vif1.cmd || vif1.pass || vif1.irq || vif1.vifstalled.enabled || vif1.irqoffset.enabled || vif1.waitforvu ||
+		vif1.queued_program || nVif[1].bSize || !THREAD_VU1 || gifRegs.stat.APATH == 2 || !dmacRegs.ctrl.DMAE ||
+		dmacRegs.ctrl.MFD == MFD_VIF1 || dmacRegs.ctrl.STD == STD_VIF1 ||
+		vif1Regs.stat.test(VIF1_STAT_VGW | VIF1_STAT_VSS | VIF1_STAT_VIS | VIF1_STAT_VFS))
+		return;
+
+	constexpr u32 max_qwc = 64; // larger ones gain nothing here
+	constexpr s32 record = 1 + 8 + sizeof(VIFregistersMTVU) / 4 + 1 + 1; // an unpack in the ring, without its data
+	constexpr s32 max_words = (max_qwc * 4 + 2) + record * (max_qwc * 2 + 2); // the most that one packet can write
+	constexpr s32 chunk = 4096;
+	static_assert(chunk > max_words);
+
+	struct State
+	{
+		u32 code, cycle, mode, mask, itops, base, ofst, tops;
+		u32 unpacks, size_zero, dbf_clear, addr, cmd, usn, aligned;
+	};
+	State now = {vif1Regs.code, *reinterpret_cast<const u32*>(&vif1Regs.cycle), vif1Regs.mode, vif1Regs.mask, vif1Regs.itops,
+		vif1Regs.base, vif1Regs.ofst, vif1Regs.tops};
+	const u32 itop = vif1Regs.itop, top = vif1Regs.top;
+	const u32 tag_wl_cl = static_cast<u32>(vif1.tag.wl) | (static_cast<u32>(vif1.tag.cl) << 16);
+	const u32 ram = Ps2MemSize::ExposedRam;
+	const bool prefetch_ring = g_orbis_pfw.load(std::memory_order_relaxed) != 0;
+	u32 tadr = vif1ch.tadr, madr = 0, tag0 = 0, packets = 0;
+	s64 cycle = static_cast<s64>(cpuRegs.cycle);
+	s32 written = 0, room = 0; // words of the ring after m_write_pos: with finished records, and free without a wrap or a wait
+
+	const auto commit = [&]() {
+		if (written == 0)
+			return;
+		m_write_pos += written;
+		written = room = 0;
+		CommitWritePos();
+		OrbisDataKick();
+		EndKickBatch(m_defer_kicks);
+	};
+
+	for (;;)
+	{
+		// The tag, as in vif1SetupTransfer and hwDmacSrcChainWithStack.
+		const u32 tag_at = tadr & 0x1ffffff0;
+		if ((tadr & 0x80000000) || tag_at >= ram)
+			break;
+		const u32* const tag = reinterpret_cast<const u32*>(&eeMem->Main[tag_at]);
+		const u32 qwc = tag[0] & 0xffff, id = (tag[0] >> 28) & 7;
+		if (qwc - 1 >= max_qwc)
+			break;
+		u32 from, next;
+		if (id == TAG_REF)
+			from = tag[1], next = tadr + 16;
+		else if (id == TAG_CNT)
+			from = tadr + 16, next = from + qwc * 16;
+		else if (id == TAG_NEXT)
+			from = tadr + 16, next = tag[1];
+		else
+			break;
+		const u32 data_at = from & 0x1ffffff0;
+		if ((from & 0x80000000) || data_at >= ram || qwc * 16 >= ram - data_at)
+			break;
+
+		// The tag takes 1 cycle and its half quadword of codes 2 (vifTransfer counts whole ones), the data 2 a quadword.
+		const s64 after = cycle + 1 + ((4 * BIAS) >> 2) + ((qwc * 4 * BIAS) >> 2);
+		if (after >= run.other || after > run.latest)
+			break;
+
+		if (room - written < max_words)
+		{
+			commit();
+			if (m_write_pos + chunk > m_orbis_ring_limit - 1)
+				break;
+			if (m_cached_read_pos > m_write_pos && m_cached_read_pos <= m_write_pos + chunk + _4kb)
+			{
+				m_cached_read_pos = GetReadPos();
+				if (m_cached_read_pos > m_write_pos && m_cached_read_pos <= m_write_pos + chunk + _4kb)
+					break;
+			}
+			room = chunk;
+		}
+
+		// The codes, as in vifTransferLoop: first the tag's two words, then the data.
+		State s = now;
+		const u32* const data = reinterpret_cast<const u32*>(&eeMem->Main[data_at]);
+		const u32* w = tag + 2;
+		u32 left = 2;
+		bool in_tag = true, simple = true;
+		u32* out = &buffer[m_write_pos + written];
+		const auto to_data = [&]() {
+			if (left == 0 && in_tag)
+				in_tag = false, w = data, left = qwc * 4;
+		};
+		for (; left != 0; to_data())
+		{
+			const u32 code = *w++, cmd = code >> 24;
+			const u32 aligned = 4 - ((left - 1) & 3);
+			left--;
+			s.code = code;
+			if (cmd == 0x00) // NOP
+				continue;
+			if (cmd == 0x01) // STCYCL
+				s.cycle = code & 0xffff;
+			else if (cmd == 0x02) // OFFSET
+				s.dbf_clear = 1, s.ofst = code & 0x3ff, s.tops = s.base;
+			else if (cmd == 0x03) // BASE
+				s.base = code & 0x3ff;
+			else if (cmd == 0x04) // ITOP
+				s.itops = code & 0x3ff;
+			else if (cmd == 0x05) // STMOD
+				s.mode = code & 3;
+			else if (cmd == 0x20) // STMASK
+			{
+				to_data();
+				if (left == 0)
+				{
+					simple = false;
+					break;
+				}
+				s.mask = *w++;
+				left--;
+				s.size_zero = 1;
+			}
+			else if (cmd >= 0x60 && cmd < 0x80 && nVifT[cmd & 15] != 0) // UNPACK: vifUnpackSetup and nVifUnpack
+			{
+				const u32 num = ((code >> 16) & 0xff) ? ((code >> 16) & 0xff) : 256;
+				const u32 cl = s.cycle & 0xff, wl = ((s.cycle >> 8) & 0xff) ? ((s.cycle >> 8) & 0xff) : 256;
+				const u32 vectors = wl <= cl ? num : cl * (num / wl) + std::min(num % wl, cl);
+				const u32 size = (vectors * nVifT[cmd & 15] + 3) / 4;
+				to_data();
+				if (in_tag || size == 0 || size > left) // its data has to be here as a whole
+				{
+					simple = false;
+					break;
+				}
+				s.usn = (code >> 14) & 1;
+				s.addr = ((code + ((code & 0x8000) ? s.tops : 0)) << 4) & 0x3ff0;
+				s.cmd = cmd;
+				s.aligned = aligned;
+				s.unpacks++;
+				s.size_zero = 1;
+				// The record, as VifUnpack writes it.
+				out[0] = MTVU_VIF_UNPACK;
+				out[1] = s.addr;
+				out[2] = size;
+				out[3] = cmd;
+				out[4] = tag_wl_cl;
+				out[5] = cmd;
+				out[6] = 1; // pass
+				out[7] = 0; // cl
+				out[8] = s.usn | (aligned << 8);
+				VIFregistersMTVU* const regs = reinterpret_cast<VIFregistersMTVU*>(out + 9);
+				*reinterpret_cast<u32*>(&regs->cycle) = s.cycle;
+				regs->mode = s.mode;
+				regs->num = num;
+				regs->mask = s.mask;
+				regs->itop = itop;
+				regs->top = top;
+				out += 9 + sizeof(VIFregistersMTVU) / 4;
+				*out++ = size * 4 + 4; // one word more than the data, as nVifUnpack asks for
+				OrbisCopy(out, w, size * 4 + 4);
+				out += size + 1;
+				w += size;
+				left -= size;
+			}
+			else
+			{
+				simple = false;
+				break;
+			}
+		}
+		if (!simple)
+			break;
+
+		now = s;
+		const s32 before = m_write_pos + written;
+		written = static_cast<s32>(out - &buffer[m_write_pos]);
+		if (prefetch_ring) // as in ReserveSpace
+		{
+			const s32 to = std::min<s32>(m_write_pos + written + 256, m_orbis_ring_limit);
+			for (s32 at = (before + 256) & ~15; at < to; at += 16)
+				__builtin_prefetch(&buffer[at], 1, 3);
+		}
+		cycle = after;
+		madr = from + qwc * 16;
+		tadr = next;
+		tag0 = tag[0];
+		packets++;
+		g_orbis_vif1_tag_ids[id]++;
+		if (written >= static_cast<s32>(PS4WaitSkip::MAX_WAITING_VU_WORDS))
+			commit();
+
+		// The next tag, and the data of the one after it: a chain of REF tags reads all over the memory.
+		if (const u32 at = next & 0x1ffffff0; at < ram - 64)
+		{
+			const u32* const ahead = reinterpret_cast<const u32*>(&eeMem->Main[at]);
+			_mm_prefetch(reinterpret_cast<const char*>(ahead + 8), _MM_HINT_T0);
+			if (id == TAG_REF && ((ahead[4] >> 28) & 7) == TAG_REF && (ahead[5] & 0x1ffffff0) < ram)
+				_mm_prefetch(reinterpret_cast<const char*>(&eeMem->Main[ahead[5] & 0x1ffffff0]), _MM_HINT_T0);
+		}
+	}
+	if (packets == 0)
+		return;
+	commit();
+
+	vif1Regs.code = now.code;
+	*reinterpret_cast<u32*>(&vif1Regs.cycle) = now.cycle;
+	vif1Regs.mode = now.mode;
+	vif1Regs.mask = now.mask;
+	vif1Regs.itops = now.itops;
+	vif1Regs.base = now.base;
+	vif1Regs.ofst = now.ofst;
+	vif1Regs.tops = now.tops;
+	u32 stat = vif1Regs.stat._u32 | VPS_TRANSFERRING;
+	stat &= ~(static_cast<u32>(VIF1_STAT_ER1) | static_cast<u32>(VIF1_STAT_FQC) | (now.dbf_clear ? static_cast<u32>(VIF1_STAT_DBF) : 0u));
+	vif1Regs.stat._u32 = stat;
+	if (now.size_zero)
+		vif1.tag.size = 0;
+	if (now.unpacks != 0)
+	{
+		vif1Regs.num = 0;
+		vif1.unpackcalls += now.unpacks;
+		vif1.tag.addr = now.addr;
+		vif1.tag.cmd = now.cmd;
+		vif1.cl = 0;
+		vif1.usn = static_cast<u8>(now.usn);
+		vif1.start_aligned = static_cast<u8>(now.aligned);
+		m_orbis_unpacks += now.unpacks;
+	}
+	vif1.vifpacketsize = 0;
+	vif1.irqoffset.value = 0;
+	vif1ch.chcr._u32 = (vif1ch.chcr._u32 & 0xffffu) | (tag0 & 0xffff0000u);
+	vif1ch.madr = madr;
+	vif1ch.qwc = 0;
+	vif1ch.tadr = tadr;
+	cpuRegs.cycle = static_cast<u64>(cycle);
+	g_orbis_ee_vif1ints.store(g_orbis_ee_vif1ints.load(std::memory_order_relaxed) + packets * 2, std::memory_order_relaxed);
+	PS4WaitSkip::s_count.vif1_steps += packets * 2;
+	PS4WaitSkip::s_count.vif1_in_place += packets * 2;
+	PS4WaitSkip::s_count.vif1_packets += packets;
+}
+#endif
+
 void VU_Thread::WriteMicroMem(u32 vu_micro_addr, const void* data, u32 size)
 {
 	MTVU_LOG("MTVU - WriteMicroMem!");

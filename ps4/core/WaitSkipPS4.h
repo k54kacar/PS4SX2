@@ -21,6 +21,7 @@ namespace PS4WaitSkip
 		bool idle_threads = false; // to the next event when all threads only hand over to each other
 		bool vif1_run = false; // with vif1_wait: a VIF1 step goes straight on to the next one (Vif1Run)
 		bool vu_data_kicks = false; // data alone does not wake the VU1 thread (VU_Thread::EndKickBatch)
+		bool vif1_packets = false; // with vif1_run: simple packets by a short route (VU_Thread::PS4Vif1SimplePackets)
 	};
 
 	struct Counters
@@ -31,6 +32,7 @@ namespace PS4WaitSkip
 		std::uint64_t yields = 0, yield_skips = 0, yield_cycles = 0;
 		std::uint64_t vif1_in_place = 0; // part of vif1_steps
 		std::uint64_t vu_kicks_saved = 0;
+		std::uint64_t vif1_packets = 0; // two of vif1_steps each
 		std::uint64_t due[33] = {}; // only with vm-profile-ee: event tests by the DMA or unit due (EE_EventType); 32 = none of them
 	};
 

@@ -33,6 +33,7 @@
 #include "ps4/core/ProbeLoggerPS4.h"
 #include "ps4/core/TelemetryPS4.h"
 #include "ps4/core/WaitSkipPS4.h"
+#include "ps4/core/CPUSamplerPS4.h"
 #include "PlayTunedPS4.h"
 #include "RemoteControlPS4.h"
 #include "Counters.h"
@@ -94,6 +95,8 @@ extern bool newVifDynaRec; // Vif_Unpack.cpp (AI-assisted): Settings > EXPERIMEN
 #endif
 extern bool g_ps4_gs_tuning; // pcsx2/VMManager.cpp
 extern std::atomic<int> g_orbis_vif_fast; // PlatformVM.cpp
+extern std::atomic<int> g_orbis_pfw; // OrbisCompatPS4.cpp
+extern std::atomic<u32> g_orbis_mtvu_ring_kb; // MTVU.cpp
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 extern bool g_ps4_bytecopy_fusion;
 extern std::atomic<int> g_orbis_waitloop_ext;
@@ -607,10 +610,10 @@ void VMHostPoll()
 			static u64 s_last_packets[3] = {}; // passes, unpacks, kicks
 			u64 stats[8];
 			OrbisEEStats(stats);
-			ProbeLog("VIF1 packets per second: passes=%.0f in_place=%.0f vu_unpacks=%.0f vu_kicks=%.0f vu_kicks_saved=%.0f\n",
+			ProbeLog("VIF1 packets per second: passes=%.0f in_place=%.0f vu_unpacks=%.0f vu_kicks=%.0f vu_kicks_saved=%.0f simple=%.0f\n",
 				rate(stats[1] - std::exchange(s_last_packets[0], stats[1])), rate(waits.vif1_in_place),
 				rate(stats[4] - std::exchange(s_last_packets[1], stats[4])),
-				rate(stats[5] - std::exchange(s_last_packets[2], stats[5])), rate(waits.vu_kicks_saved));
+				rate(stats[5] - std::exchange(s_last_packets[2], stats[5])), rate(waits.vu_kicks_saved), rate(waits.vif1_packets));
 			if (PS4EEEventProfile::s_sampling.enabled)
 			{
 				const auto& due = waits.due;
@@ -1304,6 +1307,18 @@ static void* RunVM(void*)
 		PS4WaitSkip::s_on.vif1_run = on("/data/PS4SX2/vm-no-vif1-run");
 		PS4WaitSkip::s_on.vu_data_kicks = on("/data/PS4SX2/vm-no-vu-kick-skip");
 		g_orbis_vif_fast.store(on("/data/PS4SX2/vm-no-vif-fast") ? 1 : 0, std::memory_order_relaxed);
+		PS4WaitSkip::s_on.vif1_packets = on("/data/PS4SX2/vm-no-vif1-packets");
+		// The ring to the VU1 thread: 16 MB, so each lap writes memory that has left the caches long ago. To try a
+		// smaller one: a file vm-vu-ring-kb with the size in KB (256 to 16384); vm-ring-prefetch asks for its lines early.
+		unsigned ring_kb = 16384;
+		if (std::FILE* const file = std::fopen("/data/PS4SX2/vm-vu-ring-kb", "rb"))
+		{
+			if (std::fscanf(file, "%u", &ring_kb) != 1 || ring_kb < 256 || ring_kb > 16384)
+				ring_kb = 16384;
+			std::fclose(file);
+		}
+		g_orbis_mtvu_ring_kb.store(ring_kb, std::memory_order_relaxed);
+		g_orbis_pfw.store(on("/data/PS4SX2/vm-ring-prefetch") ? 0 : 1, std::memory_order_relaxed);
 		PS4WaitSkip::s_count = {};
 		PS4WaitSkip::s_ipu = {};
 		PS4WaitSkip::s_threads = {};
@@ -1314,6 +1329,9 @@ static void* RunVM(void*)
 		ProbeLog("VIF1 packets: vif1_run=%s vu_data_kicks=%s vif_fast=%s (disable with /data/PS4SX2/vm-no-vif1-run, vm-no-vu-kick-skip, vm-no-vif-fast)\n",
 			PS4WaitSkip::s_on.vif1_run ? "on" : "off", PS4WaitSkip::s_on.vu_data_kicks ? "on" : "off",
 			g_orbis_vif_fast.load(std::memory_order_relaxed) ? "on" : "off");
+		ProbeLog("VIF1 simple packets: vif1_packets=%s ring_kb=%u ring_prefetch=%s (disable with /data/PS4SX2/vm-no-vif1-packets; try vm-vu-ring-kb, vm-ring-prefetch)\n",
+			PS4WaitSkip::s_on.vif1_packets ? "on" : "off", static_cast<unsigned>(g_orbis_mtvu_ring_kb.load(std::memory_order_relaxed)),
+			g_orbis_pfw.load(std::memory_order_relaxed) ? "on" : "off");
 	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;
@@ -1536,6 +1554,7 @@ static void* RunVM(void*)
 			PS4GameMenu::HideLoading();
 		}
 		VMManager::SetPaused(false);
+		PS4CPUSampler::Start(); // (AI-assisted) only with the marker vm-profile-cpu
 		while (VMManager::GetState() != VMState::Stopping && VMManager::GetState() != VMState::Shutdown)
 		{
 			if (VMManager::GetState() == VMState::Paused)
@@ -1557,6 +1576,7 @@ static void* RunVM(void*)
 				VMManager::Execute();
 			}
 		}
+		PS4CPUSampler::Stop();
 		PS4EEEventProfile::s_sampling.enabled = false;
 		PS4EEHotspots::Reset(false);
 		PS4EEHotspots::ResetBlockSampling(false);
