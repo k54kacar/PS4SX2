@@ -19,6 +19,8 @@ namespace PS4WaitSkip
 		bool vif1_wait = false; // VIF1 steps in place while the EE polls that transfer's STR bit
 		bool ipu_wait = false; // to the next event while the EE polls a busy IPU
 		bool idle_threads = false; // to the next event when all threads only hand over to each other
+		bool vif1_run = false; // with vif1_wait: a VIF1 step goes straight on to the next one (Vif1Run)
+		bool vu_data_kicks = false; // data alone does not wake the VU1 thread (VU_Thread::EndKickBatch)
 	};
 
 	struct Counters
@@ -27,7 +29,24 @@ namespace PS4WaitSkip
 		std::uint64_t vif1_waits = 0, vif1_steps = 0;
 		std::uint64_t ipu_skips = 0, ipu_cycles = 0;
 		std::uint64_t yields = 0, yield_skips = 0, yield_cycles = 0;
+		std::uint64_t vif1_in_place = 0; // part of vif1_steps
+		std::uint64_t vu_kicks_saved = 0;
+		std::uint64_t due[33] = {}; // only with vm-profile-ee: event tests by the DMA or unit due (EE_EventType); 32 = none of them
 	};
+
+	// While PS4RunVif1WhileWaiting (R5900.cpp) runs the steps of a VIF1 transfer: what it found before the step.
+	// A step that only asks for the next one (vif1Interrupt) may go on in place as long as this still holds.
+	struct Vif1Run
+	{
+		bool active = false;
+		std::uint32_t interrupts = 0; // cpuRegs.interrupt during a step
+		std::int64_t other = 0; // when something else is due; also cpuRegs.nextEventCycle during a step
+		std::int64_t latest = 0; // the EE's own time-out
+	};
+
+	// The most data (32-bit words in the VU1 thread's ring, headers included) that waits for a program without a
+	// wake-up. More than this and the VU1 thread starts on it early, as it did for every packet.
+	static constexpr std::uint32_t MAX_WAITING_VU_WORDS = 1024;
 
 	// Polling of a busy device: true when the EE has read it several times in a row with nothing else in between,
 	// so that the time until the next event can be skipped. Programs count these reads to notice a device that
@@ -121,4 +140,5 @@ namespace PS4WaitSkip
 	extern Counters s_count;
 	extern BusyPoll s_ipu;
 	extern IdleThreads s_threads;
+	extern Vif1Run s_vif1_run;
 } // namespace PS4WaitSkip

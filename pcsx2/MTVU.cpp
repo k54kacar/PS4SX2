@@ -15,6 +15,7 @@
 #if defined(PCSX2_PS4_VM_BOOT)
 #include "ps4/core/ThreadCPUMetricsPS4.h"
 #include "ps4/core/ThreadAffinityPS4.h"
+#include "ps4/core/WaitSkipPS4.h"
 #endif
 
 VU_Thread vu1Thread;
@@ -235,6 +236,9 @@ void VU_Thread::Reset()
 	m_cached_read_pos = 0; // vk-285-84
 	m_defer_kicks = false;
 	m_kick_pending = false;
+#if defined(PCSX2_PS4_VM_BOOT)
+	m_ps4_kick_pos = 0;
+#endif
 	m_orbis_batch = g_orbis_mtvu_batch.load(std::memory_order_relaxed) != 0; // vk-285-90
 	m_orbis_ring_limit = OrbisRingLimitWords(buffer_size);
 	std::memset(&vif, 0, sizeof(vif));
@@ -787,6 +791,9 @@ void VU_Thread::KickStart()
 {
 	m_kick_pending = false; // vk-285-84
 	m_orbis_kicks++; // vk-285-90
+#if defined(PCSX2_PS4_VM_BOOT)
+	m_ps4_kick_pos = m_write_pos;
+#endif
 	semaEvent.NotifyOfWork();
 }
 
@@ -822,6 +829,20 @@ void VU_Thread::OrbisVsyncRefresh()
 void VU_Thread::EndKickBatch(bool was_deferring)
 {
 	m_defer_kicks = was_deferring;
+#if defined(PCSX2_PS4_VM_BOOT)
+	// (AI-assisted) Without OrbisMTVUBatch a program's kick is never deferred, so what is pending here is data only
+	// (OrbisDataKick). The VU1 thread can do nothing with it but unpack before the next program, whose kick covers
+	// it, as does every wait on the VU1 or GS thread. A game that sends many tiny transfers (the title movie of
+	// Silent Hill 2: ~20 for each 16x16 block) paid a locked add on a line the VU1 thread was spinning on for each.
+	// Not for more than a small amount of data: then the VU1 thread had better start. A wrap of the ring makes the
+	// difference negative, so very large, and kicks.
+	if (!was_deferring && !m_orbis_batch && m_kick_pending && PS4WaitSkip::s_on.vu_data_kicks &&
+		static_cast<u32>(m_write_pos - m_ps4_kick_pos) <= PS4WaitSkip::MAX_WAITING_VU_WORDS)
+	{
+		++PS4WaitSkip::s_count.vu_kicks_saved;
+		return;
+	}
+#endif
 	if (!was_deferring)
 		FlushKick();
 }

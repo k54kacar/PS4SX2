@@ -93,10 +93,12 @@ extern bool g_ps4_spu2_fast; // spu2sys.cpp (AI-assisted): Settings > EXPERIMENT
 extern bool newVifDynaRec; // Vif_Unpack.cpp (AI-assisted): Settings > EXPERIMENTAL > VIF dynarec
 #endif
 extern bool g_ps4_gs_tuning; // pcsx2/VMManager.cpp
+extern std::atomic<int> g_orbis_vif_fast; // PlatformVM.cpp
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 extern bool g_ps4_bytecopy_fusion;
 extern std::atomic<int> g_orbis_waitloop_ext;
 extern std::atomic<u64> g_orbis_ee_evtests; // R5900.cpp
+void OrbisEEStats(u64 out[8]); // pcsx2/MTVU.cpp
 extern u64 g_ps4_vtlb_cached_quad_reads, g_ps4_vtlb_cached_writes;
 extern u64 g_ps4_multiblock_wait_blocks, g_ps4_multiblock_wait_runs, g_ps4_multiblock_wait_iterations;
 extern u64 g_ps4_bytecopy_blocks, g_ps4_bytecopy_runs, g_ps4_bytecopy_bytes;
@@ -602,6 +604,22 @@ void VMHostPoll()
 				rate(tests - std::exchange(s_last_tests, tests)), rate(waits.status_skips), rate(waits.status_kept),
 				rate(waits.vif1_waits), rate(waits.vif1_steps), rate(waits.ipu_skips), rate(waits.ipu_cycles) / 1e6,
 				rate(waits.yields), rate(waits.yield_skips), rate(waits.yield_cycles) / 1e6);
+			static u64 s_last_packets[3] = {}; // passes, unpacks, kicks
+			u64 stats[8];
+			OrbisEEStats(stats);
+			ProbeLog("VIF1 packets per second: passes=%.0f in_place=%.0f vu_unpacks=%.0f vu_kicks=%.0f vu_kicks_saved=%.0f\n",
+				rate(stats[1] - std::exchange(s_last_packets[0], stats[1])), rate(waits.vif1_in_place),
+				rate(stats[4] - std::exchange(s_last_packets[1], stats[4])),
+				rate(stats[5] - std::exchange(s_last_packets[2], stats[5])), rate(waits.vu_kicks_saved));
+			if (PS4EEEventProfile::s_sampling.enabled)
+			{
+				const auto& due = waits.due;
+				ProbeLog("EE event causes per second: vif0=%.0f vif1=%.0f gif=%.0f from_ipu=%.0f to_ipu=%.0f sif0=%.0f sif1=%.0f from_spr=%.0f to_spr=%.0f mfifo_vif=%.0f mfifo_gif=%.0f vu0_finish=%.0f vu1_finish=%.0f ipu=%.0f mtvu=%.0f other=%.0f\n",
+					rate(due[DMAC_VIF0]), rate(due[DMAC_VIF1]), rate(due[DMAC_GIF]), rate(due[DMAC_FROM_IPU]), rate(due[DMAC_TO_IPU]),
+					rate(due[DMAC_SIF0]), rate(due[DMAC_SIF1]), rate(due[DMAC_FROM_SPR]), rate(due[DMAC_TO_SPR]),
+					rate(due[DMAC_MFIFO_VIF]), rate(due[DMAC_MFIFO_GIF]), rate(due[VIF_VU0_FINISH]), rate(due[VIF_VU1_FINISH]),
+					rate(due[IPU_PROCESS]), rate(due[VU_MTVU_BUSY]), rate(due[32]));
+			}
 		}
 		ProbeLog("EE byte-copy fusion cumulative: blocks=%llu runs=%llu bytes=%llu\n",
 			static_cast<unsigned long long>(g_ps4_bytecopy_blocks),
@@ -1283,12 +1301,19 @@ static void* RunVM(void*)
 		PS4WaitSkip::s_on.vif1_wait = on("/data/PS4SX2/vm-no-vif1-wait");
 		PS4WaitSkip::s_on.ipu_wait = on("/data/PS4SX2/vm-no-ipu-wait");
 		PS4WaitSkip::s_on.idle_threads = on("/data/PS4SX2/vm-no-idle-skip");
+		PS4WaitSkip::s_on.vif1_run = on("/data/PS4SX2/vm-no-vif1-run");
+		PS4WaitSkip::s_on.vu_data_kicks = on("/data/PS4SX2/vm-no-vu-kick-skip");
+		g_orbis_vif_fast.store(on("/data/PS4SX2/vm-no-vif-fast") ? 1 : 0, std::memory_order_relaxed);
 		PS4WaitSkip::s_count = {};
 		PS4WaitSkip::s_ipu = {};
 		PS4WaitSkip::s_threads = {};
+		PS4WaitSkip::s_vif1_run = {};
 		ProbeLog("EE waiting: status_events=%s vif1_wait=%s ipu_wait=%s idle_threads=%s (disable with /data/PS4SX2/vm-no-status-skip, vm-no-vif1-wait, vm-no-ipu-wait, vm-no-idle-skip)\n",
 			PS4WaitSkip::s_on.status_events ? "on" : "off", PS4WaitSkip::s_on.vif1_wait ? "on" : "off",
 			PS4WaitSkip::s_on.ipu_wait ? "on" : "off", PS4WaitSkip::s_on.idle_threads ? "on" : "off");
+		ProbeLog("VIF1 packets: vif1_run=%s vu_data_kicks=%s vif_fast=%s (disable with /data/PS4SX2/vm-no-vif1-run, vm-no-vu-kick-skip, vm-no-vif-fast)\n",
+			PS4WaitSkip::s_on.vif1_run ? "on" : "off", PS4WaitSkip::s_on.vu_data_kicks ? "on" : "off",
+			g_orbis_vif_fast.load(std::memory_order_relaxed) ? "on" : "off");
 	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;

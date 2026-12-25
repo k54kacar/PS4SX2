@@ -9,6 +9,9 @@
 #include "Vif_Dma.h"
 #include "Vif_Dynarec.h"
 #include "OrbisEEDiag.h" // vk-285-100
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/WaitSkipPS4.h"
+#endif
 
 u32 g_vif1Cycles = 0;
 // PS5 port (vk-285-99): VIF1 DMA tags read, by ID (REFE, CNT, NEXT, REF, REFS, CALL, RET, END), for the
@@ -329,6 +332,29 @@ static __fi bool OrbisVif1Fuse()
 		   dmacRegs.ctrl.DMAE && !(psHu8(DMAC_ENABLER + 2) & 1) && g_orbis_vif1_fuse.load(std::memory_order_relaxed);
 }
 
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) The same idea for PS4RunVif1WhileWaiting (R5900.cpp), which runs the steps of a transfer one after
+// another at their own cycles while the EE only waits for it: CPU_INT, finding the first thing due and calling
+// vif1Interrupt again cost about as much as a step itself (the title movie of Silent Hill 2 sends its picture as
+// ~700,000 steps a second, most of them 1 to 4 quadwords). Go on in place when that loop would come back here:
+// nothing else asked for an event or an interrupt, and this step is due before anything else.
+static __fi bool PS4Vif1NextStep()
+{
+	const PS4WaitSkip::Vif1Run& run = PS4WaitSkip::s_vif1_run;
+	if (!run.active)
+		return false;
+	const s64 due = static_cast<s64>(cpuRegs.cycle) + static_cast<s32>(g_vif1Cycles);
+	if (due >= run.other || due > run.latest || cpuRegs.interrupt != run.interrupts ||
+		static_cast<s64>(cpuRegs.nextEventCycle) != run.other || (cpuRegs.dmastall & (1u << DMAC_VIF1)) ||
+		(VU0.VI[REG_VPU_STAT].UL & 0x101) || !vif1ch.chcr.STR)
+		return false;
+	cpuRegs.cycle = static_cast<u64>(due);
+	++PS4WaitSkip::s_count.vif1_steps;
+	++PS4WaitSkip::s_count.vif1_in_place;
+	return true;
+}
+#endif
+
 __fi void vif1Interrupt()
 {
   for (;;) // vk-285-100: the passes OrbisVif1Fuse lets go on in place
@@ -468,6 +494,10 @@ __fi void vif1Interrupt()
 					g_orbis_vif1_fused++;
 					continue;
 				}
+#if defined(PCSX2_PS4_VM_BOOT)
+				if (PS4Vif1NextStep()) // (AI-assisted)
+					continue;
+#endif
 				CPU_INT(DMAC_VIF1, g_vif1Cycles);
 			}
 		}
@@ -503,6 +533,10 @@ __fi void vif1Interrupt()
 					g_orbis_vif1_fused++;
 					continue;
 				}
+#if defined(PCSX2_PS4_VM_BOOT)
+				if (PS4Vif1NextStep()) // (AI-assisted)
+					continue;
+#endif
 				CPU_INT(DMAC_VIF1, g_vif1Cycles);
 			}
 		}

@@ -424,6 +424,23 @@ static __fi void OrbisPrefetchEventLines()
 static u32 s_orbis_ratio_psxclk = 0;
 static float s_orbis_ratio = 8.0f;
 
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) What this event test came for, for the vm-profile-ee marker: reads only.
+static void PS4CountDueEvents()
+{
+	bool any = false;
+	for (u32 n = 0; n < 32; n++)
+	{
+		if ((cpuRegs.interrupt & (1u << n)) && cpuTestCycle(cpuRegs.sCycle[n], cpuRegs.eCycle[n]))
+		{
+			++PS4WaitSkip::s_count.due[n];
+			any = true;
+		}
+	}
+	PS4WaitSkip::s_count.due[32] += !any;
+}
+#endif
+
 // Shared portion of the branch test, called from both the Interpreter
 // and the recompiler.  (moved here to help alleviate redundant code)
 __fi void _cpuEventTest_Shared()
@@ -432,6 +449,8 @@ __fi void _cpuEventTest_Shared()
 	PS4EEEventProfile::EventScope event_profile(&cpuRegs.pc);
 	if (PS4EEHotspots::enabled)
 		PS4EEHotspots::SampleEvent(cpuRegs.pc, cpuRegs.interrupt);
+	if (PS4EEEventProfile::s_sampling.enabled) [[unlikely]]
+		PS4CountDueEvents();
 #endif
 	OrbisPrefetchEventLines(); // vk-285-98
 	eeEventTestIsActive = true;
@@ -735,7 +754,10 @@ bool PS4RunVif1WhileWaiting(u64 latest)
 		cpuRegs.cycle = static_cast<u64>(due);
 		cpuRegs.nextEventCycle = static_cast<u64>(other);
 		cpuClearInt(DMAC_VIF1);
+		// vif1Interrupt goes on with the next steps itself while nothing here can have changed (PS4Vif1NextStep).
+		PS4WaitSkip::s_vif1_run = {PS4WaitSkip::s_on.vif1_run && psxRegs.iopCycleEE <= 0, cpuRegs.interrupt, other, static_cast<s64>(latest)};
 		vif1Interrupt(); // its CPU_INT sets the next step, and an earlier nextEventCycle
+		PS4WaitSkip::s_vif1_run.active = false;
 		++PS4WaitSkip::s_count.vif1_steps;
 	}
 	return vif1ch.chcr.STR;

@@ -43,6 +43,9 @@ class VU_Thread final {
 	int  m_cached_read_pos;
 	bool m_defer_kicks;
 	bool m_kick_pending;
+#if defined(PCSX2_PS4_VM_BOOT)
+	s32  m_ps4_kick_pos = 0; // (AI-assisted) the write position at the last kick (EndKickBatch)
+#endif
 	// PS5 port (vk-285-90), EE-thread state on the same line:
 	// - m_orbis_batch: OrbisMTVUBatch as of the last vsync (OrbisVsyncRefresh), for BeginKickBatch, which
 	//   loaded g_orbis_mtvu_batch per VIF1 transfer from a line the VU thread writes per program (its

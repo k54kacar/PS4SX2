@@ -47,3 +47,4 @@ PS4WaitSkip::Settings PS4WaitSkip::s_on;
 PS4WaitSkip::Counters PS4WaitSkip::s_count;
 PS4WaitSkip::BusyPoll PS4WaitSkip::s_ipu;
 PS4WaitSkip::IdleThreads PS4WaitSkip::s_threads;
+PS4WaitSkip::Vif1Run PS4WaitSkip::s_vif1_run;
