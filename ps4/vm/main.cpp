@@ -43,6 +43,7 @@
 #include "ps4/core/EEEventProfilePS4.h"
 #include "ps4/core/IOPProfilePS4.h"
 #include "ps4/core/RecTimesPS4.h"
+#include "ps4/compat/ShaderCompiler.h"
 #include "ps4/core/SoundThreadPS4.h"
 #include "ps4/core/EEHotspotsPS4.h"
 #include "ps4/core/GSProfilePS4.h"
@@ -580,6 +581,9 @@ void VMHostPoll()
 				interval, times.blocks, times.translate_ticks / tsc_per_ms, times.list_ticks / tsc_per_ms,
 				times.longest_ticks / tsc_per_ms, times.clears, times.clear_ticks / tsc_per_ms);
 		}
+		if (const PS4ShaderCompiler::Times shaders = PS4ShaderCompiler::TakeTimes(); shaders.shaders != 0)
+			ProbeLog("New shaders: count=%u ms=%.1f longest_ms=%.1f (the GS thread waits for these)\n",
+				shaders.shaders, shaders.total_ms, shaders.longest_ms);
 		ProbeLog("VTLB cached access sites compiled: quad_reads=%llu writes=%llu (not runtime calls)\n",
 			static_cast<unsigned long long>(g_ps4_vtlb_cached_quad_reads),
 			static_cast<unsigned long long>(g_ps4_vtlb_cached_writes));
@@ -1619,6 +1623,7 @@ int main()
 	// Old one-shot files must not bypass the library after this package update.
 	unlink("/data/PS4SX2/vm-launch-request");
 	unlink("/data/PS4SX2/vm-launch-request.tmp");
+	PS4ShaderCompiler::WarmUp();
 	s_use_vulkan_selector = true;
 	ProbeLog("STAGE: unified Vulkan library and VM; SDL/Piglet disabled\n");
 	{

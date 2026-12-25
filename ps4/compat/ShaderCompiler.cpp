@@ -12,16 +12,26 @@
 // Copyright (C) 2026 Spyros
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "ShaderCompiler.h"
+
 #include <shaderc/shaderc.h>
 
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
+
+#include <pthread.h>
+#include <unistd.h>
+
+extern void ProbeLog(const char* format, ...);
 
 struct shaderc_compiler
 {
@@ -86,7 +96,71 @@ namespace
 		if (log && *log)
 			messages->append(log);
 	}
+
+	// Written by the thread that compiles, taken by the thread that logs.
+	std::atomic<std::uint32_t> s_shaders{0};
+	std::atomic<std::uint64_t> s_total_us{0}, s_longest_us{0};
+
+	std::uint64_t MicrosecondsSince(std::chrono::steady_clock::time_point start)
+	{
+		return static_cast<std::uint64_t>(
+			std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+	}
+
+	shaderc_compilation_result_t Compile(const shaderc_compiler_t compiler, const char* source_text, size_t source_text_size,
+		shaderc_shader_kind shader_kind, const char* entry_point_name, const shaderc_compile_options_t additional_options);
+
+	void* WarmUpThread(void*)
+	{
+		const auto start = std::chrono::steady_clock::now();
+		// Never released: glslang drops its tables with its last user.
+		const shaderc_compiler_t compiler = shaderc_compiler_initialize();
+		// The version and target of PCSX2's own shaders (GSDeviceVK.cpp, AddShaderHeader): glslang keeps one set of tables
+		// for each, with all shader stages in it.
+		static constexpr char source[] = "#version 460 core\n"
+										 "layout(location = 0) out vec4 o_col0;\n"
+										 "void main() { o_col0 = vec4(0.0); }\n";
+		const shaderc_compilation_result_t result =
+			Compile(compiler, source, sizeof(source) - 1, shaderc_glsl_fragment_shader, "main", nullptr);
+		ProbeLog("Shader compiler: ready=%d after %.0f ms in the background\n",
+			shaderc_result_get_compilation_status(result) == shaderc_compilation_status_success, MicrosecondsSince(start) / 1000.0);
+		shaderc_result_release(result);
+		return nullptr;
+	}
 } // namespace
+
+namespace PS4ShaderCompiler
+{
+	void WarmUp()
+	{
+		if (access("/data/PS4SX2/vm-no-shader-warm-up", F_OK) == 0)
+		{
+			ProbeLog("Shader compiler: no warm-up (marker), the first new shader takes longer\n");
+			return;
+		}
+		pthread_attr_t attr;
+		int result = pthread_attr_init(&attr);
+		if (result == 0)
+		{
+			pthread_t thread{};
+			pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
+			pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+			result = pthread_create(&thread, &attr, &WarmUpThread, nullptr);
+			pthread_attr_destroy(&attr);
+		}
+		if (result != 0)
+			ProbeLog("Shader compiler: no warm-up thread (%d), the first new shader takes longer\n", result);
+	}
+
+	Times TakeTimes()
+	{
+		Times times;
+		times.shaders = s_shaders.exchange(0, std::memory_order_relaxed);
+		times.total_ms = s_total_us.exchange(0, std::memory_order_relaxed) / 1000.0;
+		times.longest_ms = s_longest_us.exchange(0, std::memory_order_relaxed) / 1000.0;
+		return times;
+	}
+} // namespace PS4ShaderCompiler
 
 extern "C" {
 
@@ -150,6 +224,23 @@ shaderc_compilation_result_t shaderc_compile_into_spv(const shaderc_compiler_t c
 	const shaderc_compile_options_t additional_options)
 {
 	(void)input_file_name;
+	const auto start = std::chrono::steady_clock::now();
+	const shaderc_compilation_result_t result =
+		Compile(compiler, source_text, source_text_size, shader_kind, entry_point_name, additional_options);
+	const std::uint64_t us = MicrosecondsSince(start);
+	s_shaders.fetch_add(1, std::memory_order_relaxed);
+	s_total_us.fetch_add(us, std::memory_order_relaxed);
+	s_longest_us.store(std::max(us, s_longest_us.load(std::memory_order_relaxed)), std::memory_order_relaxed);
+	return result;
+}
+
+} // extern "C"
+
+namespace
+{
+shaderc_compilation_result_t Compile(const shaderc_compiler_t compiler, const char* source_text, size_t source_text_size,
+	shaderc_shader_kind shader_kind, const char* entry_point_name, const shaderc_compile_options_t additional_options)
+{
 	shaderc_compilation_result* const result = new shaderc_compilation_result();
 	if (!compiler)
 		return result;
@@ -244,6 +335,9 @@ shaderc_compilation_result_t shaderc_compile_into_spv(const shaderc_compiler_t c
 	glslang_shader_delete(shader);
 	return result;
 }
+} // namespace
+
+extern "C" {
 
 void shaderc_result_release(shaderc_compilation_result_t result)
 {
