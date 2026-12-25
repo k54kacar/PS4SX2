@@ -24,6 +24,9 @@
 
 #include <cstring>
 #include <memory>
+#if defined(PCSX2_PS4_VM_BOOT)
+#include <unistd.h> // access(): /data/PS4SX2/vm-no-shader-memory
+#endif
 
 // TODO: store the driver version and stuff in the shader header
 
@@ -529,12 +532,19 @@ bool VKShaderCache::ReadExistingShaderCache(const std::string& index_filename, c
 	std::fseek(m_index_file, 0, SEEK_END);
 
 	Console.WriteLn("Read %zu entries from '%s'", m_index.size(), index_filename.c_str());
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (blob_file_size != 0 && access("/data/PS4SX2/vm-no-shader-memory", F_OK) != 0)
+		m_blob_memory.Start(blob_filename);
+#endif
 	return true;
 }
 
 void VKShaderCache::CloseShaderCache()
 {
 	m_spv_memory_cache.clear();
+#if defined(PCSX2_PS4_VM_BOOT)
+	m_blob_memory.Stop();
+#endif
 	if (m_index_file)
 	{
 		std::fclose(m_index_file);
@@ -747,8 +757,22 @@ std::optional<VKShaderCache::SPIRVCodeVector> VKShaderCache::GetShaderSPV(u32 ty
 
 	std::optional<SPIRVCodeVector> spv = SPIRVCodeVector(iter->second.blob_size);
 
-	if (std::fseek(m_blob_file, iter->second.file_offset, SEEK_SET) != 0 ||
-		std::fread(spv->data(), sizeof(SPIRVCodeType), iter->second.blob_size, m_blob_file) != iter->second.blob_size)
+#if defined(PCSX2_PS4_VM_BOOT)
+	bool read = m_blob_memory.Copy(iter->second.file_offset, spv->data(), static_cast<u64>(iter->second.blob_size) * sizeof(SPIRVCodeType));
+	if (read)
+		PS4ShaderFile::s_from_memory.fetch_add(1, std::memory_order_relaxed);
+	else
+	{
+		const u64 start = __builtin_ia32_rdtsc();
+		read = std::fseek(m_blob_file, iter->second.file_offset, SEEK_SET) == 0 &&
+			   std::fread(spv->data(), sizeof(SPIRVCodeType), iter->second.blob_size, m_blob_file) == iter->second.blob_size;
+		PS4ShaderFile::ReadFromDisk(__builtin_ia32_rdtsc() - start);
+	}
+#else
+	const bool read = std::fseek(m_blob_file, iter->second.file_offset, SEEK_SET) == 0 &&
+					  std::fread(spv->data(), sizeof(SPIRVCodeType), iter->second.blob_size, m_blob_file) == iter->second.blob_size;
+#endif
+	if (!read)
 	{
 		Console.Error("Read blob from file failed, recompiling");
 		spv = CompileShaderToSPV(type, shader_code, GSConfig.UseDebugDevice);

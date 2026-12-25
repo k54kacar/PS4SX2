@@ -7,6 +7,10 @@
 
 #include "common/HashCombine.h"
 
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/FileInMemoryPS4.h"
+#endif
+
 #include <cstdio>
 #include <memory>
 #include <optional>
@@ -91,6 +95,9 @@ private:
 
 	std::FILE* m_index_file = nullptr;
 	std::FILE* m_blob_file = nullptr;
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4FileInMemory m_blob_memory; // (AI-assisted) what the blob file held when it was opened
+#endif
 	std::string m_pipeline_cache_filename;
 
 	CacheIndex m_index;
