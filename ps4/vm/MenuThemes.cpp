@@ -682,6 +682,13 @@ namespace PS4Theme
 			const float h = r * 2.0f, w = h * 0.705f, d = r * 0.94f, slide = out ? 1.36f : 1.2f;
 			const float left = x - (w + d * slide) * 0.5f;
 			DrawSilverDisc(c, left + w + d * (slide - 1.0f), y, d, turn);
+			// A 3D cover is a picture of a box with nothing around it: no shine or edge on that nothing.
+			if (game.cover_3d && Cover(game, 640))
+			{
+				c.Shadow(left + w * 0.08f, y - r + 20, w * 0.84f, h - 16, 0.75f, 34);
+				DrawCover(c, game, left, y - r, w, h, 640, 0);
+				return;
+			}
 			c.Shadow(left, y - r + 12, w, h, 0.75f, 34);
 			DrawCover(c, game, left, y - r, w, h, 640, 8);
 			c.GradH(left, y - r, 16, h, IM_COL32(255, 255, 255, 70), IM_COL32(255, 255, 255, 0));
