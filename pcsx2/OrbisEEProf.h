@@ -32,6 +32,7 @@ namespace PS4EEWait
 		std::uint64_t ticks = 0, longest = 0, count = 0;
 	};
 	inline Time s_times[None];
+	inline std::atomic<std::uint64_t> s_gs_since{0}; // since when the EE thread waits for the GS thread, 0 = it does not (CPUSamplerPS4.cpp)
 } // namespace PS4EEWait
 
 struct OrbisEEWaitScope
@@ -41,12 +42,16 @@ struct OrbisEEWaitScope
 		, m_start(kind == PS4EEWait::None ? 0 : __builtin_ia32_rdtsc())
 	{
 		g_orbis_ee_waiting.fetch_add(1, std::memory_order_relaxed);
+		if (kind == PS4EEWait::GS)
+			PS4EEWait::s_gs_since.store(m_start, std::memory_order_relaxed);
 	}
 	~OrbisEEWaitScope()
 	{
 		g_orbis_ee_waiting.fetch_sub(1, std::memory_order_relaxed);
 		if (m_kind == PS4EEWait::None)
 			return;
+		if (m_kind == PS4EEWait::GS)
+			PS4EEWait::s_gs_since.store(0, std::memory_order_relaxed);
 		const std::uint64_t ticks = __builtin_ia32_rdtsc() - m_start;
 		PS4EEWait::Time& time = PS4EEWait::s_times[m_kind];
 		time.ticks += ticks;

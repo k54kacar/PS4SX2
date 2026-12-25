@@ -27,6 +27,7 @@
 #include <cstdlib>
 #endif
 #if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/CPUSamplerPS4.h"
 #include "ps4/core/ThreadAffinityPS4.h"
 // (AI-assisted) GSDeviceVK.cpp: flips a completed deferred VideoOut frame without waiting.
 extern void PS4GSPollDeferredFlip();
@@ -198,6 +199,7 @@ void MTGS::ThreadEntryPoint()
 	Threading::SetNameOfCurrentThread("GS");
 #if defined(PCSX2_PS4_VM_BOOT)
 	PS4ThreadAffinity::PinCurrentThread("GS", 4);
+	PS4CPUSampler::ThreadStarted(PS4CPUSampler::GSThread);
 #endif
 	printf("[mtgs] thread tid=%llu\n", (unsigned long long)pthread_self());
 	fflush(stdout);

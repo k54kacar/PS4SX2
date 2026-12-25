@@ -14,6 +14,7 @@
 #include <thread>
 #if defined(PCSX2_PS4_VM_BOOT)
 #include "ps4/core/ThreadCPUMetricsPS4.h"
+#include "ps4/core/CPUSamplerPS4.h"
 #include "ps4/core/ThreadAffinityPS4.h"
 #include "ps4/core/WaitSkipPS4.h"
 #endif
@@ -256,6 +257,7 @@ void VU_Thread::ExecuteRingBuffer()
 	Threading::SetNameOfCurrentThread("MTVU");
 #if defined(PCSX2_PS4_VM_BOOT)
 	PS4ThreadAffinity::PinCurrentThread("VU1", 3);
+	PS4CPUSampler::ThreadStarted(PS4CPUSampler::VU1Thread);
 #endif
 
 	for (;;)

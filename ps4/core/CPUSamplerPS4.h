@@ -6,10 +6,20 @@
 // ends, cpu-blocks.txt gets the list of translated blocks, to find the game's code that belongs to an address.
 // The method is that of ps4/runtime/ps4_sampler.cpp (DolphinPS4), which nothing starts here: it also copies the game's
 // memory to disk, and this only needs addresses.
+//
+// Freezes: when the EE thread has waited 20 ms for the GS thread, gs-freezes.txt gets every 4 ms where the GS and VU1
+// threads are and which of the program's functions are on their stacks.
 #pragma once
+
+#include <atomic>
+#include <cstdint>
 
 namespace PS4CPUSampler
 {
+	enum Watched { GSThread, VU1Thread, WatchedCount };
+	inline std::atomic<std::uintptr_t> s_stack_top[WatchedCount] = {}; // set by the thread itself: how far its stack may be read
+	inline void ThreadStarted(Watched thread) { s_stack_top[thread].store(reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)), std::memory_order_relaxed); }
+
 	void Start(); // on the EE thread, before the game runs; does nothing without the marker
 	void Stop(); // on the EE thread, before it ends
 } // namespace PS4CPUSampler

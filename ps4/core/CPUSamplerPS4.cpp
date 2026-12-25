@@ -4,6 +4,9 @@
 #include "ThreadAffinityPS4.h"
 
 #include "Memory.h"
+#include "MTGS.h"
+#include "MTVU.h"
+#include "OrbisEEProf.h"
 
 #include <algorithm>
 #include <atomic>
@@ -24,6 +27,7 @@ namespace PS4CPUSampler
 	{
 		constexpr u32 MAX_SAMPLES = 16384; // 10 seconds at 1000 a second fit
 		constexpr u32 MAX_LINES = 5000;
+		constexpr u32 RSP_OFFSET = 0x40 + 0xb8;
 		constexpr u32 RIP_OFFSET = 0x40 + 0xa0; // in the PS4's signal context, as in ps4/vm/PlatformVM.cpp
 		constexpr int SIGNAL = 27, FLAGS = 0x40 | 0x02; // SIGPROF, SA_SIGINFO | SA_RESTART, as the PS4's kernel numbers them
 
@@ -39,12 +43,91 @@ namespace PS4CPUSampler
 			u64 sorted[MAX_SAMPLES];
 			Line lines[MAX_SAMPLES];
 		};
+		// Where a watched thread is during a freeze. Written by its signal handler while ready is false.
+		constexpr u32 MAX_CALLERS = 24, STACK_WORDS = 1024;
+		constexpr u64 TEXT_SIZE = 0x1800000; // more than the program's code
+		constexpr u64 FREEZE_TICKS = 20 * 1600000; // 20 ms, time stamp counter at 1.6 GHz
+		struct Place
+		{
+			pthread_t thread;
+			std::atomic<bool> ready{false};
+			u64 address, callers[MAX_CALLERS];
+			u32 count;
+		};
+		Place s_places[WatchedCount];
+		bool s_have_places = false;
+
+		void NotePlace(Place& place, u32 index, const u8* context)
+		{
+			if (place.ready.load(std::memory_order_acquire))
+				return;
+			u64 rsp;
+			std::memcpy(&place.address, context + RIP_OFFSET, sizeof(u64));
+			std::memcpy(&rsp, context + RSP_OFFSET, sizeof(u64));
+			const u64 text = reinterpret_cast<uptr>(__text_start), top = s_stack_top[index].load(std::memory_order_relaxed);
+			place.count = 0;
+			if (rsp < top && (rsp & 7) == 0)
+			{
+				const u64* const words = reinterpret_cast<const u64*>(rsp);
+				const u64 count = std::min<u64>((top - rsp) / sizeof(u64), STACK_WORDS);
+				for (u64 i = 0; i < count && place.count < MAX_CALLERS; i++)
+				{
+					if (words[i] - text < TEXT_SIZE)
+						place.callers[place.count++] = words[i];
+				}
+			}
+			place.ready.store(true, std::memory_order_release);
+		}
+
+		// Called about once a millisecond on the sampler's thread.
+		void WatchFreeze(std::FILE*& file)
+		{
+			static u32 s_calls = 0;
+			if (!s_have_places)
+				return;
+			const u64 since = PS4EEWait::s_gs_since.load(std::memory_order_relaxed), now = __builtin_ia32_rdtsc();
+			const bool frozen = since != 0 && now > since && now - since > FREEZE_TICKS;
+			for (u32 i = 0; i < WatchedCount; i++)
+			{
+				Place& place = s_places[i];
+				if (!place.ready.load(std::memory_order_acquire))
+					continue;
+				if (!file)
+					file = std::fopen("/data/PS4SX2/logs/gs-freezes.txt", "wb");
+				if (file)
+				{
+					std::fprintf(file, "%s wait_ms=%.1f at %llx callers", i == GSThread ? "GS" : "VU1",
+						since != 0 && now > since ? static_cast<double>(now - since) / 1.6e6 : 0.0, static_cast<unsigned long long>(place.address));
+					for (u32 k = 0; k < place.count; k++)
+						std::fprintf(file, " %llx", static_cast<unsigned long long>(place.callers[k]));
+					std::fputc('\n', file);
+					std::fflush(file);
+				}
+				place.ready.store(false, std::memory_order_release);
+			}
+			if (frozen && (s_calls++ & 3) == 0)
+			{
+				for (Place& place : s_places)
+					pthread_kill(place.thread, SIGNAL);
+			}
+		}
+
 		Buffers* s_memory = nullptr; // half a megabyte, only taken when the sampler is used; stays for a late signal
 
 		void Handler(int, siginfo_t*, void* context)
 		{
-			if (!context || !pthread_equal(pthread_self(), s_ee_thread))
+			if (!context)
 				return;
+			const pthread_t self = pthread_self();
+			if (!pthread_equal(self, s_ee_thread))
+			{
+				for (u32 i = 0; i < WatchedCount && s_have_places; i++)
+				{
+					if (pthread_equal(self, s_places[i].thread))
+						NotePlace(s_places[i], i, static_cast<const u8*>(context));
+				}
+				return;
+			}
 			const u32 n = s_count.load(std::memory_order_relaxed);
 			if (n >= MAX_SAMPLES)
 				return;
@@ -79,17 +162,21 @@ namespace PS4CPUSampler
 		{
 			PS4ThreadAffinity::ConfineCurrentThreadToHelperCores("CPU sampler");
 			std::FILE* const file = static_cast<std::FILE*>(file_pointer);
+			std::FILE* freezes = nullptr;
 			for (u32 window = 0; s_run.load(std::memory_order_acquire); window++)
 			{
 				for (u32 i = 0; i < 9000 && s_run.load(std::memory_order_acquire); i++) // 9000 sleeps take ~10 seconds
 				{
 					usleep(1000);
 					pthread_kill(s_ee_thread, SIGNAL);
+					WatchFreeze(freezes);
 				}
 				usleep(2000); // the last signal has been handled by then
 				Report(file, window);
 			}
 			std::fclose(file);
+			if (freezes)
+				std::fclose(freezes);
 			return nullptr;
 		}
 	} // namespace
@@ -119,6 +206,14 @@ namespace PS4CPUSampler
 		action.sa_sigaction = Handler;
 		s_ee_thread = pthread_self();
 		s_count.store(0, std::memory_order_release);
+		remove("/data/PS4SX2/logs/gs-freezes.txt");
+		void* const gs = MTGS::GetThreadHandle();
+		void* const vu1 = vu1Thread.GetThreadHandle();
+		s_have_places = gs != nullptr && vu1 != nullptr;
+		s_places[GSThread].thread = reinterpret_cast<pthread_t>(gs);
+		s_places[VU1Thread].thread = reinterpret_cast<pthread_t>(vu1);
+		for (Place& place : s_places)
+			place.ready.store(false, std::memory_order_relaxed);
 		if (sigaction(SIGNAL, &action, nullptr) != 0) // stays installed: a late signal must not end the app
 		{
 			std::fclose(file);
