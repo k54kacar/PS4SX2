@@ -227,6 +227,7 @@ namespace PS4GameMenu
 		LibraryView s_library_view = LibraryView::Library;
 		bool s_loading_visible = false;
 		bool s_loading_carousel = false;
+		bool s_loading_bar = true; // Settings > Loading bar
 		unsigned s_loading_progress = 0;
 		float s_loading_carousel_phase = 0.0f;
 		std::string s_loading_status;
@@ -789,6 +790,14 @@ namespace PS4GameMenu
 			});
 		}
 
+		// The system shows the start background (pic1) until the app has a picture of its own.
+		void HideSplash()
+		{
+			static bool hidden = false;
+			if (!std::exchange(hidden, true))
+				sceSystemServiceHideSplashScreen();
+		}
+
 		void Present(size_t selected, const std::string& status, bool connected, bool sidebar_focused,
 			bool exit_dialog_visible, bool exit_confirm)
 		{
@@ -812,6 +821,7 @@ namespace PS4GameMenu
 					GSPresentCurrentFrame();
 				});
 				MTGS::WaitGS(false);
+				HideSplash();
 				return;
 			}
 			MTGS::RunOnGSThread([selected, status, connected, sidebar_focused, exit_dialog_visible, exit_confirm]() {
@@ -827,6 +837,7 @@ namespace PS4GameMenu
 			// The PS4 window is surfaceless, so MTGS's generic idle loop does not present.
 			// Keep at most one menu frame queued. Transition to the VM needs console testing.
 			MTGS::WaitGS(false);
+			HideSplash();
 		}
 
 		void PresentStartupLoading(unsigned progress, float carousel_phase)
@@ -977,12 +988,13 @@ namespace PS4GameMenu
 			bool m_started = false;
 		};
 
-		void PlayStartupSequence()
+		// (AI-assisted) Decoration only: nothing is loaded meanwhile. Settings > Loading bar and Start-up film.
+		void PlayStartupSequence(bool bar, bool film)
 		{
-			ProbeLog("STAGE: branded startup loading\n");
+			ProbeLog("STAGE: branded startup loading (bar=%s film=%s)\n", bar ? "on" : "off", film ? "on" : "off");
 			constexpr double loading_seconds = 2.35;
 			Common::Timer loading_timer;
-			for (;;)
+			while (bar)
 			{
 				const double elapsed = loading_timer.GetTimeSeconds();
 				const unsigned progress = static_cast<unsigned>(std::min(elapsed / loading_seconds, 1.0) * 100.0);
@@ -992,6 +1004,8 @@ namespace PS4GameMenu
 				Threading::Sleep(16);
 			}
 
+			if (!film)
+				return;
 			ProbeLog("STAGE: startup intro video\n");
 			unsigned frame_count = 0;
 			double fps = 0.0;
@@ -1026,6 +1040,7 @@ namespace PS4GameMenu
 				return;
 			}
 			PresentIntroFrame(frame);
+			HideSplash();
 			IntroAudio audio;
 			audio.Start();
 			Common::Timer video_timer;
@@ -1089,10 +1104,14 @@ namespace PS4GameMenu
 		// Decode the packaged button artwork on the CPU thread; the GS callback
 		// only uploads textures and draws them.
 		LoadUiAssets();
-		PresentStartupLoading(0, 0.0f);
-		// Keep the system pic1 visible until the first Vulkan loading frame exists.
-		sceSystemServiceHideSplashScreen();
-		PlayStartupSequence();
+		// Keep the system pic1 visible until the first Vulkan frame exists: the bar, the film or the menu itself.
+		const bool startup_bar = Host::GetBaseBoolSettingValue("PS4SX2", "LoadingBar", true);
+		if (startup_bar)
+		{
+			PresentStartupLoading(0, 0.0f);
+			HideSplash();
+		}
+		PlayStartupSequence(startup_bar, Host::GetBaseBoolSettingValue("PS4SX2", "StartupFilm", true));
 		// (AI-assisted) Query the public release endpoint asynchronously. The
 		// launcher remains usable while DNS/HTTPS is in progress.
 		PS4Release::Start();
@@ -1129,7 +1148,7 @@ namespace PS4GameMenu
 			}
 			std::stable_sort(library.begin(), library.end(), [](const Item& a, const Item& b) { return a.name < b.name; });
 		};
-		// (AI-assisted) The SMB share is read the first time the Library page opens (Kemal's choice), not
+		// (AI-assisted) The SMB share is read the first time the Library page opens (this fork's choice), not
 		// at start-up; the menu now starts on Recent. Recently played network games are shown from
 		// their paths until then, so they can be started without waiting for the share.
 		bool network_requested = false;
@@ -2243,6 +2262,7 @@ namespace PS4GameMenu
 				s_gs_loading.theme = s_gs_theme;
 				s_gs_loading.status = s_loading_status;
 				s_gs_loading.progress = s_loading_progress;
+				s_gs_loading.bar = s_loading_bar;
 				PS4Theme::DrawLoading(s_gs_loading);
 			}
 			else if (s_visible)
@@ -2369,29 +2389,32 @@ namespace PS4GameMenu
 			const float by = s_loading_carousel ? 748.0f : 674.0f;
 			const float progress = static_cast<float>(std::min(s_loading_progress, 100u)) / 100.0f;
 			const float fill_width = std::max(0.0f, (bw - 4.0f) * progress);
-			for (int glow = 4; glow >= 1; --glow)
+			if (s_loading_bar || s_loading_carousel)
 			{
-				const float spread = static_cast<float>(glow) * 5.0f;
-				draw->AddRectFilled(point(bx - spread, by - spread), point(bx + bw + spread, by + bh + spread),
-					IM_COL32(0, 126, 255, 12 + (4 - glow) * 7), (7.0f + spread) * scale);
+				for (int glow = 4; glow >= 1; --glow)
+				{
+					const float spread = static_cast<float>(glow) * 5.0f;
+					draw->AddRectFilled(point(bx - spread, by - spread), point(bx + bw + spread, by + bh + spread),
+						IM_COL32(0, 126, 255, 12 + (4 - glow) * 7), (7.0f + spread) * scale);
+				}
+				draw->AddRectFilled(point(bx, by), point(bx + bw, by + bh), IM_COL32(5, 18, 35, 245), 7.0f * scale);
+				draw->AddRect(point(bx, by), point(bx + bw, by + bh), IM_COL32(49, 94, 143, 235), 7.0f * scale,
+					1.0f * scale, 0);
+				if (fill_width > 0.0f)
+				{
+					draw->AddRectFilledMultiColor(point(bx + 2, by + 2), point(bx + 2 + fill_width, by + bh - 2),
+						IM_COL32(0, 88, 255, 255), IM_COL32(0, 220, 255, 255),
+						IM_COL32(0, 178, 255, 255), IM_COL32(34, 126, 255, 255));
+					if (fill_width > 8.0f)
+						draw->AddRectFilled(point(bx + 4, by + 3), point(bx + fill_width - 2, by + 6),
+							IM_COL32(220, 250, 255, 125), 1.5f * scale);
+				}
+				char percentage[16];
+				std::snprintf(percentage, sizeof(percentage), "%u%%", std::min(s_loading_progress, 100u));
+				const float percent_width = font->CalcTextSizeA(17.0f * scale, FLT_MAX, 0.0f, percentage).x / scale;
+				draw->AddText(font, 17.0f * scale, point(960.0f - percent_width * 0.5f, by + 29),
+					IM_COL32(190, 218, 241, 255), percentage);
 			}
-			draw->AddRectFilled(point(bx, by), point(bx + bw, by + bh), IM_COL32(5, 18, 35, 245), 7.0f * scale);
-			draw->AddRect(point(bx, by), point(bx + bw, by + bh), IM_COL32(49, 94, 143, 235), 7.0f * scale,
-				1.0f * scale, 0);
-			if (fill_width > 0.0f)
-			{
-				draw->AddRectFilledMultiColor(point(bx + 2, by + 2), point(bx + 2 + fill_width, by + bh - 2),
-					IM_COL32(0, 88, 255, 255), IM_COL32(0, 220, 255, 255),
-					IM_COL32(0, 178, 255, 255), IM_COL32(34, 126, 255, 255));
-				if (fill_width > 8.0f)
-					draw->AddRectFilled(point(bx + 4, by + 3), point(bx + fill_width - 2, by + 6),
-						IM_COL32(220, 250, 255, 125), 1.5f * scale);
-			}
-			char percentage[16];
-			std::snprintf(percentage, sizeof(percentage), "%u%%", std::min(s_loading_progress, 100u));
-			const float percent_width = font->CalcTextSizeA(17.0f * scale, FLT_MAX, 0.0f, percentage).x / scale;
-			draw->AddText(font, 17.0f * scale, point(960.0f - percent_width * 0.5f, by + 29),
-				IM_COL32(190, 218, 241, 255), percentage);
 			if (!s_loading_status.empty())
 			{
 				const float status_width = font->CalcTextSizeA(18.0f * scale, FLT_MAX, 0.0f, s_loading_status.c_str()).x / scale;
@@ -2894,10 +2917,12 @@ namespace PS4GameMenu
 	void ShowLoading(unsigned progress, const char* status)
 	{
 		const std::string text = status ? status : "";
-		MTGS::RunOnGSThread([progress, text]() {
+		const bool bar = Host::GetBaseBoolSettingValue("PS4SX2", "LoadingBar", true);
+		MTGS::RunOnGSThread([progress, text, bar]() {
 			s_visible = false;
 			s_loading_visible = true;
 			s_loading_carousel = false;
+			s_loading_bar = bar;
 			s_loading_progress = std::min(progress, 100u);
 			s_loading_status = text;
 			GSPresentCurrentFrame();

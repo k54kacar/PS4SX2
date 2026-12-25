@@ -147,6 +147,14 @@ namespace PS4Settings
 					"Covers in the game library: flat front covers, or 3D box covers where xlenore/ps2-covers has one "
 					"(flat otherwise). Missing covers are downloaded when the library is shown.",
 					"PS4SX2", "CoverStyle", Kind::Int, {{0, nullptr, "Flat"}, {1, nullptr, "3D"}}, true},
+				{nullptr, "Start-up film",
+					"The PlayStation 2 film when the app starts, and again when you come back from a game. Off saves about "
+					"3 seconds each time.",
+					"PS4SX2", "StartupFilm", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
+				{nullptr, "Loading bar",
+					"The bar from 0 to 100%. Off skips it when the app starts, which saves about 2 seconds, and leaves the bar "
+					"out while a game loads.",
+					"PS4SX2", "LoadingBar", Kind::Bool, {{0, nullptr, "Off"}, {1, nullptr, "On"}}, true},
 				{"EXPERIMENTAL", "SMC page protection",
 					"Upstream PR #19, on by default: EE code on pages the game never writes to skips the per-block "
 					"checks (GoW II +8-15 pp). Applies when the next game starts. Turn off if a game crashes.",
@@ -205,6 +213,8 @@ namespace PS4Settings
 				{"HWDownloadMode", "The last three help a few games that read the picture back often, but can break effects."},
 				{"EnableFastBoot", "Skips the PS2 start-up animation when a game starts."},
 				{"CoverStyle", "Flat front covers, or 3D boxes where they exist. Missing covers are downloaded."},
+				{"StartupFilm", "The PlayStation 2 film when the app starts and after every game. Off saves about 3 seconds each time."},
+				{"LoadingBar", "The bar from 0 to 100%. Off saves about 2 seconds when the app starts, and leaves the bar out while a game loads."},
 				{"PageSMC", "A speed-up. Turn it off if a game crashes. Applies when the next game starts."},
 				{"GSTuning", "Keeps this app's faster graphics settings. Applies when the next game starts."},
 				{"RecConstFast", "A speed-up. Turn it off if a game crashes. Applies when the next game starts."},
@@ -717,9 +727,9 @@ namespace PS4Settings
 				WriteBase(option, index);
 				ProbeLog("Settings: %s = %s (settings.ini)\n", option.label, option.choices[index].label);
 				SaveGlobal(option.label);
-				// These two do not wait for a game.
+				// These do not wait for a game.
 				const std::string_view key = option.key;
-				if ((key == "Theme" || key == "CoverStyle") && s_status.rfind("Could not", 0) != 0)
+				if ((key == "Theme" || key == "CoverStyle" || key == "StartupFilm" || key == "LoadingBar") && s_status.rfind("Could not", 0) != 0)
 					s_status = std::string(option.label) + ": " + option.choices[static_cast<size_t>(index)].label;
 			}
 			else

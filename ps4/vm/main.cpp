@@ -1275,6 +1275,9 @@ static void* RunVM(void*)
 	settings->SetIntValue("PS4SX2", "CoverStyle", 0);
 	// (AI-assisted) Settings > Theme: stage, index, crossbar or classic (MenuThemes.h).
 	settings->SetStringValue("PS4SX2", "Theme", PS4Theme::DefaultName);
+	// (AI-assisted) Settings > Start-up film and Loading bar (GameMenu.cpp). Both are only shown, nothing waits for them.
+	settings->SetBoolValue("PS4SX2", "StartupFilm", true);
+	settings->SetBoolValue("PS4SX2", "LoadingBar", true);
 	// (AI-assisted) Values chosen on the Settings page (/data/PS4SX2/settings.ini) replace the
 	// defaults and marker files above. Per-game files still override both.
 	PS4Settings::ApplyGlobal(*settings);

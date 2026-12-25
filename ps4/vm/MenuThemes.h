@@ -181,6 +181,7 @@ namespace PS4Theme
 		Game game;
 		std::string status;
 		unsigned progress = 0;
+		bool bar = true; // Settings > Loading bar
 	};
 
 	// --- Artwork ----------------------------------------------------------------------------------

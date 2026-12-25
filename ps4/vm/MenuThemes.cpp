@@ -1646,6 +1646,8 @@ namespace PS4Theme
 		else
 			c.Text(game.title.empty() ? "PS4SX2" : game.title, 96, 850, 68, Rgb(0xffffff), Bold, 1700);
 		c.Text(loading.status, 96, 940, 30, Rgb(0xdfe6ef), Plain, 1700);
+		if (!loading.bar)
+			return;
 		c.Rect(96, 974, 900, 12, IM_COL32(255, 255, 255, 64), 6);
 		c.Rect(96, 974, std::max(12.0f, 9.0f * static_cast<float>(std::min(loading.progress, 100u))), 12, Rgb(0xffffff), 6);
 	}
