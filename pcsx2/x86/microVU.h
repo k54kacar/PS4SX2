@@ -21,6 +21,9 @@
 #include "microVU_IR.h"
 #include "microVU_Profiler.h"
 #include "common/Perf.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/WaitSkipPS4.h"
+#endif
 
 // The PS5 port's shortcut for starting a program: the emitter's pointers are only touched when something is compiled, and
 // recent lookups are remembered. (AI-assisted) Also on the PS4, whose per-thread emitter state (JitThreadStatePS4.cpp) is as

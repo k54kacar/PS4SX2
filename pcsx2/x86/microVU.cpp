@@ -6,9 +6,6 @@
 #include "common/AlignedMalloc.h"
 #include "common/Perf.h"
 #include "common/StringUtil.h"
-#if defined(PCSX2_PS4_VM_BOOT)
-#include "ps4/core/WaitSkipPS4.h"
-#endif
 
 #include <atomic>
 #include <chrono>
