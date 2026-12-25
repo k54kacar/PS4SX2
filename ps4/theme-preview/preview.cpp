@@ -323,7 +323,7 @@ namespace
 		add(K::Header, "Patches", {}, -1, -1, "");
 		add(K::Patch, "Widescreen 16:9", {"Off", "On"}, 0, 0, "Gives the game a real 16:9 picture.");
 		add(K::Header, "Save states", {}, -1, -1, "");
-		add(K::SaveState, "Slot 1", {}, -1, -1, "Press Cross twice to delete this slot and its backup.");
+		add(K::SaveState, "Slot 1", {}, -1, -1, "Cross starts the game from this save state. Press Square twice to delete it and its backup.");
 		settings->rows.back().value = "3 h ago, 48 MB";
 		add(K::Action, "Clear all settings for this game", {}, -1, -1, "The settings for all games apply again.");
 		settings->selected = 2;
@@ -506,6 +506,23 @@ int main(int argc, char** argv)
 			l = launcher(theme, Page::Recent);
 			l.settings = MakeSettings(true);
 			show("10-panel", l);
+			{
+				auto states = MakeSettings(true);
+				for (size_t i = 0; i < states->rows.size(); i++)
+				{
+					if (states->rows[i].kind == SettingRow::Kind::SaveState)
+						states->selected = i;
+				}
+				l.settings = states;
+				show("22-panel-state", l);
+			}
+			l = launcher(theme, Page::Recent);
+			l.slot_choice = 2;
+			std::copy(std::begin(pause.slots), std::end(pause.slots), std::begin(l.slots));
+			std::copy(std::begin(pause.slot_pictures), std::end(pause.slot_pictures), std::begin(l.slot_pictures));
+			show("23-states", l);
+			l.slot_choice = 4;
+			show("24-states-no-picture", l);
 			l = launcher(theme, Page::Recent);
 			l.exit_dialog = true;
 			show("11-exit", l);
@@ -655,6 +672,13 @@ int main(int argc, char** argv)
 				l.letter_jumps++;
 			}
 			l.exit_dialog = dice == 70;
+			if (dice >= 71 && dice < 78)
+			{
+				l.slot_choice = dice < 73 ? 0 : 1 + random() % 5;
+				const unsigned slot = random() % 5, kind = random() % 4;
+				l.slots[slot] = kind == 0 ? "" : "just now";
+				l.slot_pictures[slot] = kind < 2 ? "" : s_art + (kind == 2 ? "/SLES_511.56_SCR.png?" : "/none.bmp?") + std::to_string(i);
+			}
 			Shot("", 1, [&] { DrawLauncher(l); });
 			most = std::max(most, ArtTextureCount());
 		}

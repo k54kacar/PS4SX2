@@ -51,6 +51,7 @@ namespace PS4Theme
 		Options,
 		Touchpad,
 		LeftRight,
+		Down,
 	};
 	struct Hint
 	{
@@ -387,6 +388,12 @@ namespace PS4Theme
 				Rect(x - 20, y - 20, 64, 40, ink, 10);
 				Triangle(ImVec2(x - 8, y), ImVec2(x + 6, y - 9), ImVec2(x + 6, y + 9), ground);
 				Triangle(ImVec2(x + 32, y), ImVec2(x + 18, y + 9), ImVec2(x + 18, y - 9), ground);
+				return;
+			}
+			if (key == Key::Down)
+			{
+				Rect(x - 20, y - 20, 40, 40, ink, 10);
+				Triangle(ImVec2(x - 9, y - 6), ImVec2(x + 9, y - 6), ImVec2(x, y + 8), ground);
 				return;
 			}
 			if (const char* label = KeyLabel(key))

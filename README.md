@@ -53,6 +53,9 @@ For a physical PS2 DVD, open **Disc**, wait for detection, and press **Cross** t
 | Library | Square | Add/remove favorite |
 | Library | Triangle | Refresh library and missing covers |
 | Library | Circle | Open exit confirmation |
+| Library, themes | Triangle | Save states of the game: choose where to start, or from the beginning |
+| Library, Stage theme and Disc page | D-pad down | The same |
+| Game settings | Cross / Square twice on a save state | Start the game there / delete it |
 | In game | OPTIONS | Emulated Start |
 | In game | Touchpad click | Emulated Select |
 | In game | L1 + R1 + L3 + R3 | Open emulator menu |

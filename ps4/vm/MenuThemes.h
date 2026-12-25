@@ -157,6 +157,9 @@ namespace PS4Theme
 		float copy_progress = 0.0f; // 0..1
 		int minutes = -1;           // local time of day, -1 unknown
 		unsigned letter_jumps = 0;  // counts L2/R2, shows the letter
+		unsigned slot_choice = 0;   // the chosen game's save states are open, on this slot; 0 = closed
+		std::string slots[5];       // "5 min ago", empty when the slot is empty
+		std::string slot_pictures[5]; // as in Pause
 		std::shared_ptr<const Settings> settings; // null when closed
 	};
 

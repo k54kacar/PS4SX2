@@ -25,6 +25,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 extern void ProbeLog(const char* format, ...);
@@ -378,6 +379,7 @@ namespace PS4Settings
 			std::string hint;
 			std::vector<Row> rows;
 			size_t selected = 0;
+			bool running = false; // the game of the page
 		};
 
 		// CPU thread.
@@ -389,6 +391,7 @@ namespace PS4Settings
 		// page) for a game that is not started: values are saved and apply when the game starts.
 		PS4SaveStates::Game s_game;
 		bool s_game_running = false;
+		unsigned s_start_slot = 0; // TakeStartSlot
 		std::string s_status;
 		std::vector<Row> s_rows;
 		size_t s_selected = 0;
@@ -403,7 +406,7 @@ namespace PS4Settings
 			bool globally_toggleable = false;
 		};
 		std::vector<PatchEntry> s_patches;
-		unsigned s_pending_delete_slot = 0; // X twice on a save state row deletes it
+		unsigned s_pending_delete_slot = 0; // Square twice on a save state row deletes it
 		bool s_pending_action = false; // (AI-assisted) themes: Cross twice on "Reset all"
 
 		// Copied for the GS thread.
@@ -545,7 +548,9 @@ namespace PS4Settings
 					row.state_slot = slot;
 					row.label = "Save state slot " + std::to_string(slot);
 					row.value = PS4SaveStates::SlotAge(s_game, slot);
-					row.description = "Press X twice to delete this slot (and its backup). Saving and loading: emulator menu (L1+R1+L3+R3).";
+					row.description = s_game_running ?
+					                      "Press Square twice to delete this slot (and its backup). Saving and loading: emulator menu (L1+R1+L3+R3)." :
+					                      "X starts the game from this save state. Press Square twice to delete it (and its backup).";
 					s_rows.push_back(std::move(row));
 				}
 			}
@@ -606,7 +611,8 @@ namespace PS4Settings
 				{
 					out.kind = Kind::SaveState;
 					out.label = "Slot " + std::to_string(row.state_slot);
-					out.description = "Press Cross twice to delete this slot and its backup.";
+					out.description = s_game_running ? "Press Square twice to delete this slot and its backup." :
+					                                   "Cross starts the game from this save state. Press Square twice to delete it and its backup.";
 				}
 				else
 				{
@@ -652,6 +658,7 @@ namespace PS4Settings
 					                                   "Up/Down: select   Left/Right: change   X: use global value   Circle: back   L1/R1: other page";
 					s_snapshot.rows = s_rows;
 					s_snapshot.selected = s_selected;
+					s_snapshot.running = s_game_running;
 				}
 				else
 				{
@@ -878,6 +885,7 @@ namespace PS4Settings
 			for (const Patch::PatchInfo& info : Patch::GetPatchInfo(serial, crc, false, false, &unlabelled))
 				s_patches.push_back({info.name, info.description, Patch::IsGloballyToggleablePatch(info)});
 			s_pending_delete_slot = 0;
+			s_start_slot = 0;
 			s_scope = Scope::Game;
 			s_status.clear();
 			s_selected = 0;
@@ -920,6 +928,33 @@ namespace PS4Settings
 			return false;
 
 		const auto selectable = [](size_t index) { return !s_rows[index].header; };
+		if (const unsigned slot = s_rows[s_selected].state_slot; slot != 0 && (input == Input::Confirm || input == Input::Next || input == Input::Reset))
+		{
+			// (AI-assisted) A save state: Cross starts the game there (library only), Square deletes it, the second time.
+			const bool asked = std::exchange(s_pending_delete_slot, 0u) == slot;
+			s_pending_action = false;
+			if (!PS4SaveStates::SlotUsed(s_game, slot))
+				s_status = "Slot " + std::to_string(slot) + " is empty.";
+			else if (input != Input::Reset && s_game_running)
+				s_status = "Load it with Load state in the emulator menu.";
+			else if (input != Input::Reset)
+				s_start_slot = slot;
+			else if (!asked)
+			{
+				s_status = "Press Square again to delete save state slot " + std::to_string(slot) + ".";
+				s_pending_delete_slot = slot;
+			}
+			else
+			{
+				std::string message;
+				PS4SaveStates::DeleteSlot(s_game, slot, &message);
+				s_status = message;
+				ProbeLog("Game settings: delete state slot=%u %s\n", slot, message.c_str());
+				BuildRows();
+			}
+			Publish();
+			return true;
+		}
 		if (input == Input::Next)
 		{
 			// (AI-assisted) Themes: Cross goes to the next value (after the last one the first again); on the
@@ -1022,31 +1057,7 @@ namespace PS4Settings
 				break;
 
 			case Input::Confirm:
-				if (s_rows[s_selected].state_slot != 0)
-				{
-					// (AI-assisted) The first X asks, the second deletes the slot.
-					const unsigned slot = s_rows[s_selected].state_slot;
-					if (!PS4SaveStates::SlotUsed(s_game, slot))
-						s_status = "Slot " + std::to_string(slot) + " is empty.";
-					else if (s_pending_delete_slot == slot)
-					{
-						std::string message;
-						PS4SaveStates::DeleteSlot(s_game, slot, &message);
-						s_status = message;
-						ProbeLog("Game settings: delete state slot=%u %s\n", slot, message.c_str());
-						s_pending_delete_slot = 0;
-						BuildRows();
-						break;
-					}
-					else
-					{
-						s_status = "Press Cross again to delete save state slot " + std::to_string(slot) + ".";
-						s_pending_delete_slot = slot;
-						Publish();
-						return true;
-					}
-				}
-				else if (s_rows[s_selected].patch >= 0)
+				if (s_rows[s_selected].patch >= 0)
 					ResetPatch(s_patches[static_cast<size_t>(s_rows[s_selected].patch)]);
 				else if (s_rows[s_selected].action)
 					ResetAll();
@@ -1058,6 +1069,8 @@ namespace PS4Settings
 		Publish();
 		return true;
 	}
+
+	unsigned TakeStartSlot() { return std::exchange(s_start_slot, 0u); }
 
 	bool IsActionSelected() { return s_scope != Scope::None && s_selected < s_rows.size() && s_rows[s_selected].action; }
 
@@ -1124,8 +1137,9 @@ namespace PS4Settings
 			if (row.action)
 				continue;
 
-			// Save state rows have no values to step through: X deletes (twice).
-			const std::string value = selected ? (row.state_slot != 0 ? row.value + "   X: delete" : "<  " + row.value + "  >") :
+			// Save state rows have no values to step through.
+			const std::string value = selected ? (row.state_slot != 0 ? row.value + (snap.running ? "   Square: delete" : "   X: start   Square: delete") :
+			                                                            "<  " + row.value + "  >") :
 			                                     row.value;
 			const float width = font->CalcTextSizeA(24.0f * scale, FLT_MAX, 0.0f, value.c_str()).x;
 			const ImVec2 value_pos = point(1790, y + 10);

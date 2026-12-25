@@ -1202,6 +1202,8 @@ namespace PS4GameMenu
 		LibraryView launch_view = LibraryView::Recent; // (AI-assisted) where X was pressed, saved for the return
 		std::string launch_path;
 		bool continue_wanted = false;       // (AI-assisted) themes: Cross goes on from the newest save state
+		unsigned start_slot = 0;            // (AI-assisted) or from this one, chosen in the list of save states or the game's settings
+		std::string slots_path;             // (AI-assisted) the game that s_launcher.slots belongs to
 		bool remote_start = false;          // (AI-assisted) started by the remote test link: remote_item, not items[selected]
 		Item remote_item;
 		std::string remembered[PS4Theme::PageCount]; // (AI-assisted) themes: the chosen game of each page
@@ -1325,6 +1327,32 @@ namespace PS4GameMenu
 			sidebar_focused = false;
 			s_launcher.settings_inside = true; // Crossbar: still changing this value
 			Publish(items, view);
+		};
+		// (AI-assisted) Themes: shows the save states of the chosen game. False when it has none.
+		const auto open_slots = [&]() {
+			const Item& item = items[selected];
+			unsigned newest = 0;
+			for (unsigned i = 0; i < SaveStateSlots; i++)
+			{
+				s_launcher.slots[i].clear();
+				s_launcher.slot_pictures[i].clear();
+			}
+			const auto states = s_saved_states.find(item.serial);
+			if (!item.path.empty() && !item.serial.empty() && item.platform != GamePlatform::PS1 && states != s_saved_states.end())
+			{
+				for (const SavedState& state : states->second) // newest first
+				{
+					if ((item.crc != 0 && state.crc != item.crc) || !s_launcher.slots[state.slot - 1].empty())
+						continue;
+					s_launcher.slots[state.slot - 1] = PS4SaveStates::TimeAgo(state.when);
+					s_launcher.slot_pictures[state.slot - 1] = PS4SaveStates::SlotPicture({item.serial, state.crc}, state.slot);
+					if (newest == 0)
+						newest = state.slot;
+				}
+			}
+			s_launcher.slot_choice = newest;
+			slots_path = item.path;
+			return newest != 0;
 		};
 		// (AI-assisted) Themes: one step when a direction is pressed, then faster the longer it is held.
 		const auto repeat = [&](u32 navigation, double now) {
@@ -1553,7 +1581,7 @@ namespace PS4GameMenu
 			OrbisPadData data{};
 			const bool connected = PS4Remote::ReadPad(pad, &data) == 0 && data.connected;
 			const u32 buttons = connected ? data.buttons : 0;
-			const u32 pressed = buttons & ~previous;
+			u32 pressed = buttons & ~previous;
 			previous = buttons;
 			ServiceRemoteScreenshot();
 			if (std::string remote_path; PS4Remote::TakeLaunch(&remote_path))
@@ -1592,6 +1620,7 @@ namespace PS4GameMenu
 					platform = item.platform;
 					s_selected_serial = item.serial;
 					continue_wanted = false;
+					start_slot = 0;
 					start = remote_start = true;
 					ProbeLog("Game menu: selected %s (remote, serial=%s)\n", path.c_str(), item.serial.c_str());
 					PS4Remote::SetState(PS4Remote::State::Loading);
@@ -1600,6 +1629,8 @@ namespace PS4GameMenu
 					break;
 				}
 			}
+			bool start_over = false; // (AI-assisted) start this game from the beginning ...
+			unsigned from_slot = 0;  // ... or from this save state
 			if (themed && PS4Settings::IsOpen())
 			{
 				// (AI-assisted) A settings page in a theme. Crossbar's own page has two levels: the row of
@@ -1657,9 +1688,15 @@ namespace PS4GameMenu
 					                                                               PS4Settings::Input::Right);
 					apply_theme();
 				}
-				Present(selected, status, connected, false, false, false);
-				rest();
-				continue;
+				from_slot = PS4Settings::TakeStartSlot();
+				if (from_slot == 0)
+				{
+					Present(selected, status, connected, false, false, false);
+					rest();
+					continue;
+				}
+				PS4Settings::Close();
+				settings_closed();
 			}
 			if (PS4Settings::IsOpen())
 			{
@@ -1701,6 +1738,8 @@ namespace PS4GameMenu
 				}
 				else if (pressed & ORBIS_PAD_BUTTON_CROSS)
 					PS4Settings::HandleInput(PS4Settings::Input::Confirm);
+				else if (pressed & ORBIS_PAD_BUTTON_SQUARE)
+					PS4Settings::HandleInput(PS4Settings::Input::Reset);
 				else if (settings_navigation && (settings_navigation != held_direction || now >= next_repeat))
 				{
 					PS4Settings::HandleInput(settings_navigation == ORBIS_PAD_BUTTON_UP   ? PS4Settings::Input::Up :
@@ -1711,9 +1750,15 @@ namespace PS4GameMenu
 				}
 				held_direction = settings_navigation;
 				apply_theme();
-				Present(selected, status, connected, sidebar_focused, false, false);
-				Threading::Sleep(16);
-				continue;
+				from_slot = PS4Settings::TakeStartSlot();
+				if (from_slot == 0)
+				{
+					Present(selected, status, connected, sidebar_focused, false, false);
+					Threading::Sleep(16);
+					continue;
+				}
+				PS4Settings::Close();
+				settings_closed();
 			}
 			if (exit_dialog_visible)
 			{
@@ -1747,6 +1792,46 @@ namespace PS4GameMenu
 				Present(selected, status, connected, sidebar_focused, exit_dialog_visible, exit_confirm);
 				rest();
 				continue;
+			}
+			if (s_launcher.slot_choice != 0 && from_slot == 0)
+			{
+				// (AI-assisted) Themes: the save states of a game are open. The list behind them may have changed.
+				const auto shown = std::find_if(items.begin(), items.end(), [&](const Item& item) { return item.path == slots_path; });
+				const u32 step = ReadNavigation(data, connected);
+				const bool moved = repeat(step, now);
+				if (!themed || shown == items.end() || (pressed & ORBIS_PAD_BUTTON_CIRCLE) || (moved && step == ORBIS_PAD_BUTTON_UP))
+					s_launcher.slot_choice = 0;
+				else
+				{
+					selected = static_cast<size_t>(shown - items.begin());
+					if (moved && (step == ORBIS_PAD_BUTTON_LEFT || step == ORBIS_PAD_BUTTON_RIGHT))
+					{
+						const int direction = step == ORBIS_PAD_BUTTON_RIGHT ? 1 : -1;
+						for (int next = static_cast<int>(s_launcher.slot_choice) + direction; next >= 1 && next <= static_cast<int>(SaveStateSlots); next += direction)
+						{
+							if (s_launcher.slots[next - 1].empty())
+								continue;
+							s_launcher.slot_choice = static_cast<unsigned>(next);
+							break;
+						}
+					}
+					if (pressed & ORBIS_PAD_BUTTON_TRIANGLE)
+						start_over = true;
+					else if (pressed & ORBIS_PAD_BUTTON_CROSS)
+						from_slot = s_launcher.slot_choice;
+				}
+				if (!start_over && from_slot == 0)
+				{
+					Present(selected, status, connected, false, false, false);
+					rest();
+					continue;
+				}
+			}
+			const bool start_chosen = start_over || from_slot != 0;
+			if (start_chosen)
+			{
+				s_launcher.slot_choice = 0;
+				pressed = ORBIS_PAD_BUTTON_CROSS; // goes on as Cross on this game does
 			}
 			if (themed && (pressed & ORBIS_PAD_BUTTON_CIRCLE) && view != static_cast<LibraryView>(PS4Theme::Home(s_theme)))
 			{
@@ -1798,8 +1883,7 @@ namespace PS4GameMenu
 				Threading::Sleep(16);
 				continue;
 			}
-			bool start_over = false; // (AI-assisted) themes: start this game without its save state
-			if (themed)
+			if (themed && !start_chosen)
 			{
 				const u32 step = ReadNavigation(data, connected);
 				const bool busy = status.size() > 3 && status.compare(status.size() - 3, 3, "...") == 0;
@@ -1809,7 +1893,13 @@ namespace PS4GameMenu
 					                                      step == ORBIS_PAD_BUTTON_DOWN ? PS4Theme::Direction::Down :
 					                                      step == ORBIS_PAD_BUTTON_LEFT ? PS4Theme::Direction::Left :
 					                                                                      PS4Theme::Direction::Right;
-					if (!PS4Theme::MoveInList(s_theme, direction, items.size(), selected))
+					if (direction == PS4Theme::Direction::Down && (s_theme == PS4Theme::Id::Stage || view == LibraryView::Disc))
+					{
+						// Nothing lies below a game here: its save states.
+						if (!(view == LibraryView::Disc && disc_copy.Active()))
+							open_slots();
+					}
+					else if (!PS4Theme::MoveInList(s_theme, direction, items.size(), selected))
 						cycle_view(direction == PS4Theme::Direction::Right);
 					else if (!busy)
 						status.clear();
@@ -1824,9 +1914,7 @@ namespace PS4GameMenu
 				}
 				if ((pressed & ORBIS_PAD_BUTTON_TRIANGLE) && view != LibraryView::Disc && !items[selected].path.empty())
 				{
-					start_over = !ToThemeGame(items[selected]).saves.empty();
-					if (!start_over)
-						status = "Cross starts this game. The touchpad looks for new games.";
+					status = open_slots() ? "" : "This game has no save states yet. Cross starts it.";
 				}
 				if (PS4Settings::IsOpen())
 				{
@@ -2079,7 +2167,7 @@ namespace PS4GameMenu
 				Threading::Sleep(16);
 				continue;
 			}
-			if ((pressed & ORBIS_PAD_BUTTON_CROSS) || start_over)
+			if (pressed & ORBIS_PAD_BUTTON_CROSS)
 			{
 				if (sidebar_focused)
 				{
@@ -2096,7 +2184,8 @@ namespace PS4GameMenu
 				}
 				launch_view = view;
 				launch_path = items[selected].path;
-				continue_wanted = themed && !start_over && view != LibraryView::Disc;
+				continue_wanted = themed && !start_chosen && view != LibraryView::Disc;
+				start_slot = from_slot;
 				if (IsDiscEntry(items[selected].path))
 				{
 					// (AI-assisted) A disc from Recent/Favorites: read the drive on the Disc page and start it if it is
@@ -2175,12 +2264,17 @@ namespace PS4GameMenu
 			if (!remote_start)
 				SaveLastPlayed(started);
 			s_launched = ToThemeGame(started);
-			if (continue_wanted && platform != GamePlatform::PS1 && !s_launched.saves.empty())
+			const auto& saves = s_launched.saves; // newest first
+			const auto save = start_slot == 0 ? saves.begin() :
+			                                    std::find_if(saves.begin(), saves.end(), [&](const PS4Theme::Slot& slot) { return slot.number == start_slot; });
+			if ((continue_wanted || start_slot != 0) && platform != GamePlatform::PS1 && save != saves.end())
 			{
-				s_continue_slot = s_launched.saves[0].number;
-				s_continue_text = "Loading slot " + std::to_string(s_continue_slot) + ", saved " + s_launched.saves[0].when;
-				ProbeLog("Game menu: will continue from save state slot %u\n", s_continue_slot);
+				s_continue_slot = save->number;
+				s_continue_text = "Loading slot " + std::to_string(s_continue_slot) + ", saved " + save->when;
+				ProbeLog("Game menu: will continue from save state slot %u%s\n", s_continue_slot, start_slot != 0 ? " (chosen)" : "");
 			}
+			else if (start_slot != 0)
+				ProbeLog("Game menu: save state slot %u is not of this game, it starts from the beginning\n", start_slot);
 			// (AI-assisted) Remember where this game was started (see LaunchPageFile).
 			if (FILE* file = std::fopen(LaunchPageFile, "wb"))
 			{

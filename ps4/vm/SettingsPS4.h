@@ -54,6 +54,9 @@ namespace PS4Settings
 	// CPU thread. Returns false once the panel has closed itself (Circle).
 	bool HandleInput(Input input);
 	void Close();
+	// CPU thread, library: Cross on a save state of a game that is not running asks to start it there. Its slot, once;
+	// 0 = nothing asked.
+	unsigned TakeStartSlot();
 	// CPU thread: the chosen row does something (reset everything) instead of having a value.
 	bool IsActionSelected();
 

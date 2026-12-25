@@ -716,7 +716,7 @@ namespace PS4Theme
 		{
 			std::vector<Hint> hints = {{Key::Cross, PlayHint(game)}};
 			if (!game.saves.empty())
-				hints.push_back({Key::Triangle, "Start over"});
+				hints.push_back({Key::Triangle, "Save states"});
 			hints.push_back({Key::Square, game.favorite ? "Remove favorite" : "Favorite"});
 			hints.push_back({Key::Options, "Game settings"});
 			return hints;
@@ -727,8 +727,12 @@ namespace PS4Theme
 				return {{Key::Square, "Cancel copy"}};
 			if (!IsGame(disc))
 				return {{Key::Triangle, "Look again"}, {Key::Touchpad, "Eject"}};
-			return {{Key::Cross, "Start"}, {Key::Square, "Copy to this PS4"}, {Key::Options, "Game settings"},
-				{Key::Triangle, "Look again"}, {Key::Touchpad, "Eject"}};
+			std::vector<Hint> hints = {{Key::Cross, "Start"}};
+			if (!disc->saves.empty())
+				hints.push_back({Key::Down, "Save states"});
+			hints.insert(hints.end(), {{Key::Square, "Copy to this PS4"}, {Key::Options, "Game settings"},
+				{Key::Triangle, "Look again"}, {Key::Touchpad, "Eject"}});
+			return hints;
 		}
 		std::string DiscLine(const Launcher& l, const Game* disc)
 		{
@@ -828,8 +832,10 @@ namespace PS4Theme
 			const SettingRow::Kind kind = settings.rows.empty() ? SettingRow::Kind::Option :
 			                                                      settings.rows[std::min(settings.selected, settings.rows.size() - 1)].kind;
 			std::vector<Hint> hints;
-			if (kind == SettingRow::Kind::SaveState)
-				hints = {{Key::Cross, "Delete"}};
+			if (kind == SettingRow::Kind::SaveState && !settings.running)
+				hints = {{Key::Cross, "Start here"}, {Key::Square, "Delete"}};
+			else if (kind == SettingRow::Kind::SaveState)
+				hints = {{Key::Square, "Delete"}};
 			else if (kind == SettingRow::Kind::Action)
 				hints = {{Key::Cross, "Choose"}};
 			else
@@ -1509,6 +1515,26 @@ namespace PS4Theme
 			}
 		}
 
+		// Library: the save states of the chosen game, to start it from one of them.
+		void DrawSaveStates(Canvas& c, const Look& t, const Launcher& l)
+		{
+			const Game* game = Selected(l);
+			Pause p;
+			p.row = RowLoadState;
+			p.load_slot = l.slot_choice;
+			std::copy(std::begin(l.slots), std::end(l.slots), std::begin(p.slots));
+			std::copy(std::begin(l.slot_pictures), std::end(l.slot_pictures), std::begin(p.slot_pictures));
+			c.Rect(0, 0, W, H, IM_COL32(6, 9, 16, 150));
+			c.Shadow(470, 40, 980, 1000, 0.6f, 40);
+			c.Rect(470, 40, 980, 1000, Rgb(t.ground), t.r * 2);
+			c.Text(game ? game->title : std::string(), 518, 112, 42, Rgb(t.ink), Bold, 884);
+			c.Text("Choose where to start", 518, 154, 27, Rgb(t.mute));
+			DrawSlotPicture(c, p, 518, 184, 884, 610, false);
+			DrawSlotRow(c, p, 518, 820);
+			c.Hints({{Key::Cross, "Start here"}, {Key::LeftRight, "Slot"}, {Key::Triangle, "From the beginning"}, {Key::Circle, "Back"}},
+				518, 998, Rgb(t.ink), Rgb(t.ground));
+		}
+
 		// The page around the card; the game picture itself is already on screen underneath.
 		void AroundCard(Canvas& c, const float card[4], const Game& game)
 		{
@@ -1724,6 +1750,10 @@ namespace PS4Theme
 			DrawToast(c, look, "Connect a controller to choose a game", true, toast_y);
 		else
 			DrawToast(c, look, l.page == Page::Disc && !panel ? std::string() : l.status, l.busy, toast_y);
+		if (l.slot_choice != 0)
+			DrawSaveStates(c, look, l);
+		else
+			s.slot_shown.clear();
 		if (l.exit_dialog)
 			DrawExit(c, look, l.exit_confirm);
 	}

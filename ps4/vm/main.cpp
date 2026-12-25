@@ -825,6 +825,11 @@ static __noinline void HostPollNow()
 				PS4Settings::HandleInput(PS4Settings::Input::Confirm);
 				return;
 			}
+			if (pressed & ORBIS_PAD_BUTTON_SQUARE)
+			{
+				PS4Settings::HandleInput(PS4Settings::Input::Reset); // Classic: deletes a save state
+				return;
+			}
 			u32 navigation = 0;
 			if (raw & ORBIS_PAD_BUTTON_UP || analog_up)
 				navigation = ORBIS_PAD_BUTTON_UP;
