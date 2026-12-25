@@ -1033,7 +1033,7 @@ perf_and_return:
 // testing beyond the PS5 build.
 void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
 {
-#ifdef ORBIS_VULKAN
+#ifdef ORBIS_MVU_ENTRY_CACHE
 	struct EmitterScope
 	{
 		microVU& mVU;

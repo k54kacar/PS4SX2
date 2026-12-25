@@ -328,7 +328,7 @@ _mVUt void* mVUexecute(u32 startPC, u32 cycles)
 	mVU.cycles = cycles;
 	mVU.totalCycles = cycles;
 
-#ifndef ORBIS_VULKAN // PS5 port: mVUcompile sets the emitter pointers when it emits (microVU_Compile.inl)
+#ifndef ORBIS_MVU_ENTRY_CACHE // PS5 port: mVUcompile sets the emitter pointers when it emits (microVU_Compile.inl)
 	xSetTextPtr(mVU.textPtr());
 	xSetPtr(mVU.prog.x86ptr); // Set x86ptr to where last program left off
 #else
@@ -338,7 +338,11 @@ _mVUt void* mVUexecute(u32 startPC, u32 cycles)
 	// close bumps the generation, so a slot never outlives a change that could alter the answer.
 	// Exact-match states always search. Needs proper testing.
 	const microRegInfo& lp = mVU.prog.lpState;
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (!lp.needExactMatch && PS4WaitSkip::s_on.vu_entry_cache) // (AI-assisted) off with vm-no-vu-entry-cache
+#else
 	if (!lp.needExactMatch)
+#endif
 	{
 		const u32 pc = startPC & vuLimit;
 		const u32 progStart = ::vuRegs[vuIndex].start_pc;
@@ -374,7 +378,7 @@ _mVUt void mVUcleanUp()
 {
 	microVU& mVU = mVUx;
 
-#ifdef ORBIS_VULKAN // PS5 port: mVUcompile saved the end of the emitted code in mVU.prog.x86ptr
+#ifdef ORBIS_MVU_ENTRY_CACHE // PS5 port: mVUcompile saved the end of the emitted code in mVU.prog.x86ptr
 	if ((mVU.prog.x86ptr < mVU.prog.x86start) || (mVU.prog.x86ptr >= mVU.prog.x86end))
 #else
 	mVU.prog.x86ptr = x86Ptr;

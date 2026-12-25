@@ -1308,6 +1308,7 @@ static void* RunVM(void*)
 		PS4WaitSkip::s_on.vu_data_kicks = on("/data/PS4SX2/vm-no-vu-kick-skip");
 		g_orbis_vif_fast.store(on("/data/PS4SX2/vm-no-vif-fast") ? 1 : 0, std::memory_order_relaxed);
 		PS4WaitSkip::s_on.vif1_packets = on("/data/PS4SX2/vm-no-vif1-packets");
+		PS4WaitSkip::s_on.vu_entry_cache = on("/data/PS4SX2/vm-no-vu-entry-cache");
 		// The ring to the VU1 thread: 16 MB, so each lap writes memory that has left the caches long ago. To try a
 		// smaller one: a file vm-vu-ring-kb with the size in KB (256 to 16384); vm-ring-prefetch asks for its lines early.
 		unsigned ring_kb = 16384;
@@ -1332,6 +1333,7 @@ static void* RunVM(void*)
 		ProbeLog("VIF1 simple packets: vif1_packets=%s ring_kb=%u ring_prefetch=%s (disable with /data/PS4SX2/vm-no-vif1-packets; try vm-vu-ring-kb, vm-ring-prefetch)\n",
 			PS4WaitSkip::s_on.vif1_packets ? "on" : "off", static_cast<unsigned>(g_orbis_mtvu_ring_kb.load(std::memory_order_relaxed)),
 			g_orbis_pfw.load(std::memory_order_relaxed) ? "on" : "off");
+		ProbeLog("VU programs: vu_entry_cache=%s (disable with /data/PS4SX2/vm-no-vu-entry-cache)\n", PS4WaitSkip::s_on.vu_entry_cache ? "on" : "off");
 	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;

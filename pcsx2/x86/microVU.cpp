@@ -6,6 +6,9 @@
 #include "common/AlignedMalloc.h"
 #include "common/Perf.h"
 #include "common/StringUtil.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/WaitSkipPS4.h"
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -63,7 +66,7 @@ void mVUreset(microVU& mVU, bool resetReserve)
 
 	mVU.regs().nextBlockCycles = 0;
 	memset(&mVU.prog.lpState, 0, sizeof(mVU.prog.lpState));
-#ifdef ORBIS_VULKAN
+#ifdef ORBIS_MVU_ENTRY_CACHE
 	mVU.entryCacheGeneration++; // PS5 port (vk-285-11): mVUexecute's lookup cache
 #endif
 	mVU.profiler.Reset(mVU.index);
@@ -99,7 +102,7 @@ void mVUreset(microVU& mVU, bool resetReserve)
 // Free Allocated Resources
 void mVUclose(microVU& mVU)
 {
-#ifdef ORBIS_VULKAN
+#ifdef ORBIS_MVU_ENTRY_CACHE
 	mVU.entryCacheGeneration++; // PS5 port (vk-285-11): mVUexecute's lookup cache
 #endif
 	// Delete Programs and Block Managers
@@ -118,7 +121,7 @@ void mVUclose(microVU& mVU)
 // Clears Block Data in specified range
 __fi void mVUclear(mV, u32 addr, u32 size)
 {
-#ifdef ORBIS_VULKAN
+#ifdef ORBIS_MVU_ENTRY_CACHE
 	mVU.entryCacheGeneration++; // PS5 port (vk-285-11): mVUexecute's lookup cache
 #endif
 	if (!mVU.prog.cleared)

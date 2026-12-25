@@ -10,6 +10,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -28,8 +29,15 @@ namespace PS4CPUSampler
 		pthread_t s_sampler_thread;
 		std::atomic<bool> s_run{false};
 		std::atomic<u32> s_count{0};
-		u64 s_samples[MAX_SAMPLES]; // written by the signal handler on the EE thread
-		u64 s_sorted[MAX_SAMPLES];
+
+		struct Line { u64 address; u32 count; };
+		struct Buffers
+		{
+			u64 samples[MAX_SAMPLES]; // written by the signal handler on the EE thread
+			u64 sorted[MAX_SAMPLES];
+			Line lines[MAX_SAMPLES];
+		};
+		Buffers* s_memory = nullptr; // half a megabyte, only taken when the sampler is used; stays for a late signal
 
 		void Handler(int, siginfo_t*, void* context)
 		{
@@ -38,24 +46,24 @@ namespace PS4CPUSampler
 			const u32 n = s_count.load(std::memory_order_relaxed);
 			if (n >= MAX_SAMPLES)
 				return;
-			std::memcpy(&s_samples[n], static_cast<const u8*>(context) + RIP_OFFSET, sizeof(u64));
+			std::memcpy(&s_memory->samples[n], static_cast<const u8*>(context) + RIP_OFFSET, sizeof(u64));
 			s_count.store(n + 1, std::memory_order_release);
 		}
 
 		// One window: "== <number> samples=<n>", then "<address> <count>", the most frequent first.
 		void Report(std::FILE* file, u32 window)
 		{
-			struct Line { u64 address; u32 count; };
-			static Line lines[MAX_SAMPLES];
+			u64* const sorted = s_memory->sorted;
+			Line* const lines = s_memory->lines;
 			const u32 n = std::min(s_count.load(std::memory_order_acquire), MAX_SAMPLES);
-			std::memcpy(s_sorted, s_samples, n * sizeof(u64));
+			std::memcpy(sorted, s_memory->samples, n * sizeof(u64));
 			s_count.store(0, std::memory_order_release);
-			std::sort(s_sorted, s_sorted + n);
+			std::sort(sorted, sorted + n);
 			u32 count = 0;
 			for (u32 i = 0; i < n; i++)
 			{
-				if (count == 0 || lines[count - 1].address != s_sorted[i])
-					lines[count++] = {s_sorted[i], 0};
+				if (count == 0 || lines[count - 1].address != sorted[i])
+					lines[count++] = {sorted[i], 0};
 				lines[count - 1].count++;
 			}
 			std::sort(lines, lines + count, [](const Line& a, const Line& b) { return a.count > b.count; });
@@ -87,6 +95,10 @@ namespace PS4CPUSampler
 	void Start()
 	{
 		if (s_run.load(std::memory_order_acquire) || access("/data/PS4SX2/vm-profile-cpu", F_OK) != 0)
+			return;
+		if (!s_memory)
+			s_memory = new (std::nothrow) Buffers;
+		if (!s_memory)
 			return;
 		std::FILE* const file = std::fopen("/data/PS4SX2/logs/cpu-samples.txt", "wb");
 		if (!file)

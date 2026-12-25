@@ -347,6 +347,12 @@ target_compile_definitions(vm_boot PRIVATE PCSX2_PS4=1 PCSX2_PS4_VM_BOOT=1 PS4=1
 target_compile_options(vm_boot PRIVATE -march=btver2 -msse4.1 -mno-avx2 -mno-bmi2 -ffunction-sections -fdata-sections -fvisibility=hidden
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include compare>" "SHELL:-include strings.h")
 target_link_options(vm_boot PRIVATE --gc-sections --error-limit=0)
+# (AI-assisted) The busy functions together, in a fixed order, and every function at the start of a cache line, so that a change
+# somewhere else in the program does not move them relative to the instruction cache (busy-functions.txt says why).
+target_compile_options(vm_boot PRIVATE -falign-functions=64)
+set(PS4SX2_BUSY_FUNCTIONS "${CMAKE_CURRENT_SOURCE_DIR}/busy-functions.txt")
+target_link_options(vm_boot PRIVATE "--symbol-ordering-file=${PS4SX2_BUSY_FUNCTIONS}" --no-warn-symbol-ordering)
+set_property(TARGET vm_boot APPEND PROPERTY LINK_DEPENDS "${PS4SX2_BUSY_FUNCTIONS}")
 # (AI-assisted) PlayTuned (PGO): only the emulator's own code (vm_boot) is counted / optimised.
 if(PCSX2_VM_PGO STREQUAL "record")
   include("${PCSX2_ROOT}/ps4/playtuned/profile-runtime.cmake")

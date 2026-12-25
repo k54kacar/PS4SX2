@@ -21,6 +21,7 @@ namespace PS4WaitSkip
 		bool idle_threads = false; // to the next event when all threads only hand over to each other
 		bool vif1_run = false; // with vif1_wait: a VIF1 step goes straight on to the next one (Vif1Run)
 		bool vu_data_kicks = false; // data alone does not wake the VU1 thread (VU_Thread::EndKickBatch)
+		bool vu_entry_cache = false; // recent lookups of VU programs are remembered (mVUexecute, microVU_Execute.inl)
 		bool vif1_packets = false; // with vif1_run: simple packets by a short route (VU_Thread::PS4Vif1SimplePackets)
 	};
 

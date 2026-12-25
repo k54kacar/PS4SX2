@@ -28,8 +28,9 @@ namespace PS4IOPProfile
 
 	void SampleSliceEnd(std::uint32_t iop_pc)
 	{
-		if (s_reset.exchange(false, std::memory_order_acquire))
+		if (s_reset.load(std::memory_order_relaxed)) // a plain read: this runs ~200,000 times a second
 		{
+			s_reset.store(false, std::memory_order_relaxed);
 			s_buckets = {};
 			s_samples = s_dropped = 0;
 		}
