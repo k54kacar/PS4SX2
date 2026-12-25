@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <utility>
 #include "common/AlignedMalloc.h"
 #include "common/FastJmp.h"
 #include "common/HeapArray.h"
@@ -170,7 +171,7 @@ static EEINST* s_psaveInstInfo = nullptr;
 
 static u32 s_savenBlockCycles = 0;
 
-static void iBranchTest(u32 newpc = 0xffffffff);
+static void iBranchTest(u32 newpc = 0xffffffff, BranchKind kind = BranchKind::Jump, u32 return_pc = 0);
 static void ClearRecLUT(BASEBLOCK* base, int count);
 static u32 scaleblockcycles();
 static void recExitExecution();
@@ -471,6 +472,15 @@ extern void VMHostPoll();
 #endif
 
 #if defined(PCSX2_PS4_VM_BOOT)
+#include "ReturnStackPS4.inl"
+
+// (AI-assisted) For the log: returns that were not to the last call, and how often all calls were forgotten.
+void PS4TakeReturnCounts(u32* misses, u32* forgotten)
+{
+	*misses = std::exchange(PS4ReturnStack::s_state.misses, 0u);
+	*forgotten = std::exchange(PS4ReturnStack::s_state.forgotten, 0u);
+}
+
 // (AI-assisted) For the CPU sampler (ps4/core/CPUSamplerPS4.cpp): where each translated block is and which code of the
 // game it came from: "<address> <PS2 address> <instructions> <bytes>".
 void PS4WriteBlockList(std::FILE* file)
@@ -587,6 +597,10 @@ static const void* _DynGen_JITCompile()
 	u8* retval = xGetAlignedCallTarget();
 
 	xFastCall((const void*)recRecompileTimed, ptr32[&cpuRegs.pc]);
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (PS4ReturnStack::s_on)
+		PS4ReturnStack::EmitCheck(); // it may have thrown all code away to make room
+#endif
 
 	// Orbis: orbis_probe_disp (jc:) removed - it fired per dispatch and cost
 	// measurable boot time. Re-add if dispatch targets are ever suspect again.
@@ -630,8 +644,15 @@ static const void* _DynGen_DispatcherEvent()
 	u8* retval = xGetPtr();
 
 	xFastCall((const void*)recEventTest);
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (PS4ReturnStack::s_on)
+	{
+		PS4ReturnStack::EmitCheck();
+		PS4ReturnStack::EmitTryReturn(); // the event came at the end of a function
+	}
+#endif
 
-	return retval;
+	return retval; // goes on into DispatcherReg
 }
 
 static const void* _DynGen_EnterRecompiledCode()
@@ -667,6 +688,10 @@ static const void* _DynGen_EnterRecompiledCode()
 	if (CHECK_FASTMEM)
 		xMOV(RFASTMEMBASE, ptrNative[&vtlb_private::vtlbdata.fastmem_base]);
 
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (PS4ReturnStack::s_on)
+		PS4ReturnStack::EmitEnter();
+#endif
 	xJMP(DispatcherReg);
 
 	return retval;
@@ -709,6 +734,10 @@ static void _DynGen_Dispatchers()
 	DispatchBlockDiscard = _DynGen_DispatchBlockDiscard();
 	DispatchPageReset = _DynGen_DispatchPageReset();
 	UnmappedRecLUTPage = _DynGen_UnmappedRecLUTPage();
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (PS4ReturnStack::s_on)
+		PS4ReturnStack::EmitMiss(DispatcherReg);
+#endif
 
 	recBlocks.SetJITCompile(JITCompile);
 
@@ -861,6 +890,10 @@ static void recResetRaw()
 	g_orbis_rec_full_resets.fetch_add(1, std::memory_order_relaxed); // vk-285-27
 	Console.WriteLn(Color_StrongBlack, "EE/iR5900 Recompiler Reset");
 	g_ps4_rec_probe = access("/data/PS4SX2/vm-rec-probe", F_OK) == 0;
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4ReturnStack::Forget();
+	PS4ReturnStack::s_on = PS4WaitSkip::s_on.call_returns;
+#endif
 	{
 		extern bool g_orbis_vtlb_pushpop; // recVTLB.cpp
 		static int s_said = -1;
@@ -1247,7 +1280,7 @@ static int* s_pCode;
 
 // Branch to a runtime variable target
 // pass the target in eax
-void SetBranchReg()
+void SetBranchReg(BranchKind kind, u32 return_pc)
 {
 	g_branch = 1;
 
@@ -1259,13 +1292,13 @@ void SetBranchReg()
 	xForwardJNZ32 unaligned;
 
 	iFlushCall(FLUSH_EVERYTHING);
-	iBranchTest();
+	iBranchTest(0xffffffff, kind, return_pc);
 
 	unaligned.SetTarget();
 	xFastCall((const void*)recError, 1);
 }
 
-void SetBranchImm(u32 imm)
+void SetBranchImm(u32 imm, BranchKind kind, u32 return_pc)
 {
 	g_branch = 1;
 
@@ -1274,7 +1307,7 @@ void SetBranchImm(u32 imm)
 	// end the current block
 	iFlushCall(FLUSH_EVERYTHING);
 	xMOV(ptr32[&cpuRegs.pc], imm);
-	iBranchTest(imm);
+	iBranchTest(imm, kind, return_pc);
 }
 
 u8* recBeginThunk()
@@ -1947,7 +1980,8 @@ u32 scaleblockcycles_clear()
 //   noDispatch - When set true, then jump to Dispatcher.  Used by the recs
 //   for blocks which perform exception checks without branching (it's enabled by
 //   setting "g_branch = 2";
-static void iBranchTest(u32 newpc)
+//   kind, return_pc - a call or return of the game: see ReturnStackPS4.inl.
+static void iBranchTest(u32 newpc, BranchKind kind, u32 return_pc)
 {
 	// Check the Event scheduler if our "cycle target" has been reached.
 	// Equiv code to:
@@ -1988,6 +2022,19 @@ static void iBranchTest(u32 newpc)
 		xMOV(ptr64[&cpuRegs.cycle], rax); // update cycles
 		xSUB(rax, ptr64[&cpuRegs.nextEventCycle]);
 
+#if defined(PCSX2_PS4_VM_BOOT)
+		if (PS4ReturnStack::s_on && kind != BranchKind::Jump)
+		{
+			const auto link = [](u32 address, s32* displacement) { recBlocks.Link(HWADDR(address), displacement); };
+			if (kind == BranchKind::Return)
+				PS4ReturnStack::EmitReturn(DispatcherEvent);
+			else if (newpc == 0xffffffff)
+				PS4ReturnStack::EmitCallReg(return_pc, DispatcherEvent, link);
+			else
+				PS4ReturnStack::EmitCall(newpc, return_pc, DispatcherEvent, link);
+			return;
+		}
+#endif
 		if (newpc == 0xffffffff)
 			xJS(DispatcherReg);
 #if defined(PCSX2_PS4_VM_BOOT) && !defined(PCSX2_PS4_VM_EE_BLOCK_PROFILE) && !defined(TRACE_BLOCKS)

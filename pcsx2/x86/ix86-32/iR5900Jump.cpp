@@ -45,6 +45,7 @@ void recJAL()
 	EE::Profiler.EmitOp(eeOpcode::JAL);
 
 	u32 newpc = (_InstrucTarget_ << 2) + (pc & 0xf0000000);
+	const u32 return_pc = pc + 4;
 	_deleteEEreg(31, 0);
 	if (EE_CONST_PROP)
 	{
@@ -62,7 +63,7 @@ void recJAL()
 	if (EmuConfig.Gamefixes.GoemonTlbHack)
 		SetBranchImm(vtlb_V2P(newpc));
 	else
-		SetBranchImm(newpc);
+		SetBranchImm(newpc, BranchKind::Call, return_pc);
 }
 
 /*********************************************************
@@ -74,6 +75,8 @@ void recJAL()
 void recJR()
 {
 	EE::Profiler.EmitOp(eeOpcode::JR);
+
+	const u32 jump_register = _Rs_; // the delay slot changes cpuRegs.code
 
 	const bool swap = EmuConfig.Gamefixes.GoemonTlbHack ? false : TrySwapDelaySlot(_Rs_, 0, 0, true);
 	if (!swap)
@@ -116,7 +119,7 @@ void recJR()
 
 
 	// Target passed in eax
-	SetBranchReg();
+	SetBranchReg((jump_register == 31 && !EmuConfig.Gamefixes.GoemonTlbHack) ? BranchKind::Return : BranchKind::Jump);
 }
 
 ////////////////////////////////////////////////////
@@ -125,6 +128,7 @@ void recJALR()
 	EE::Profiler.EmitOp(eeOpcode::JALR);
 
 	const u32 newpc = pc + 4;
+	const u32 link_register = _Rd_; // the delay slot changes cpuRegs.code
 	const bool swap = (EmuConfig.Gamefixes.GoemonTlbHack || _Rd_ == _Rs_) ? false : TrySwapDelaySlot(_Rs_, 0, _Rd_, true);
 
 
@@ -185,7 +189,7 @@ void recJALR()
 	}
 
 	// Target passed in eax
-	SetBranchReg();
+	SetBranchReg((link_register == 31 && !EmuConfig.Gamefixes.GoemonTlbHack) ? BranchKind::Call : BranchKind::Jump, newpc);
 }
 
 #endif

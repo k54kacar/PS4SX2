@@ -73,8 +73,15 @@ void SaveBranchState();
 void LoadBranchState();
 
 void recompileNextInstruction(bool delayslot, bool swapped_delay_slot);
-void SetBranchReg();
-void SetBranchImm(u32 imm);
+// (AI-assisted) What a jump is for the game; return_pc is the address behind a call.
+enum class BranchKind
+{
+	Jump,
+	Call,
+	Return
+};
+void SetBranchReg(BranchKind kind = BranchKind::Jump, u32 return_pc = 0);
+void SetBranchImm(u32 imm, BranchKind kind = BranchKind::Jump, u32 return_pc = 0);
 
 void iFlushCall(int flushtype);
 void recBranchCall(void (*func)());

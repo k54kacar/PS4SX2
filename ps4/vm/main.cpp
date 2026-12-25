@@ -84,6 +84,7 @@
 static int s_log = -1;
 
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
+extern void PS4TakeReturnCounts(u32* misses, u32* forgotten); // pcsx2/x86/ix86-32/iR5900.cpp
 extern std::atomic<u32> g_orbis_rec_compiles, g_orbis_rec_discards, g_orbis_rec_page_resets, g_orbis_rec_full_resets, g_orbis_rec_faults;
 extern bool g_ps4_vtlb_register_cache;
 extern bool g_ps4_vtlb_bulk_register_cache;
@@ -626,6 +627,12 @@ static __noinline void HostPollNow()
 				rate(stats[5] - std::exchange(s_last_packets[2], stats[5])), rate(waits.vu_kicks_saved), rate(waits.vif1_packets));
 			ProbeLog("Turns per second: vu0_starts=%.0f vu0_at_once=%.0f vu0_runs=%.0f iop_turns=%.0f iop_idle=%.0f\n",
 				rate(waits.vu0_starts), rate(waits.vu0_at_once), rate(waits.vu0_runs), rate(waits.iop_turns), rate(waits.iop_idle_turns));
+			if (PS4WaitSkip::s_on.call_returns)
+			{
+				u32 misses = 0, forgotten = 0;
+				PS4TakeReturnCounts(&misses, &forgotten);
+				ProbeLog("EE calls per second: returns_missed=%.0f all_forgotten=%.0f\n", rate(misses), rate(forgotten));
+			}
 			// What the EE thread waited for: milliseconds a second, and the longest single wait.
 			const auto wait = [&rate](PS4EEWait::Kind kind) { return rate(PS4EEWait::s_times[kind].ticks) / 1.6e6; };
 			const auto longest = [](PS4EEWait::Kind kind) { return static_cast<double>(PS4EEWait::s_times[kind].longest) / 1.6e6; };
@@ -1335,6 +1342,7 @@ static void* RunVM(void*)
 		PS4WaitSkip::s_on.light_events = on("/data/PS4SX2/vm-no-light-events");
 		PS4WaitSkip::s_on.vu0_short = on("/data/PS4SX2/vm-no-vu0-short");
 		PS4WaitSkip::s_on.iop_idle = on("/data/PS4SX2/vm-no-iop-idle");
+		PS4WaitSkip::s_on.call_returns = on("/data/PS4SX2/vm-no-call-returns");
 		// The ring to the VU1 thread: 16 MB, so each lap writes memory that has left the caches long ago. To try a
 		// smaller one: a file vm-vu-ring-kb with the size in KB (256 to 16384); vm-ring-prefetch asks for its lines early.
 		unsigned ring_kb = 16384;
@@ -1363,6 +1371,7 @@ static void* RunVM(void*)
 		ProbeLog("EE events: light_events=%s (disable with /data/PS4SX2/vm-no-light-events)\n", PS4WaitSkip::s_on.light_events ? "on" : "off");
 		ProbeLog("Shorter turns: vu0_short=%s iop_idle=%s (disable with /data/PS4SX2/vm-no-vu0-short, vm-no-iop-idle)\n",
 			PS4WaitSkip::s_on.vu0_short ? "on" : "off", PS4WaitSkip::s_on.iop_idle ? "on" : "off");
+		ProbeLog("EE calls: call_returns=%s (disable with /data/PS4SX2/vm-no-call-returns)\n", PS4WaitSkip::s_on.call_returns ? "on" : "off");
 	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;
