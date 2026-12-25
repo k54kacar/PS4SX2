@@ -2377,7 +2377,7 @@ namespace PS4GameMenu
 					char name[32];
 					std::snprintf(name, sizeof(name), "loading_carousel_%u", index + 1);
 					if (ImTextureData* art = GetCoverTexture(FindUiAsset(name)))
-						draw->AddImage(art->GetTexRef(), point(x, 475), point(x + art_size, 475 + art_size),
+						draw->AddImage(art->GetTexRef(), point(x, 830), point(x + art_size, 830 + art_size),
 							ImVec2(0, 0), ImVec2(1, 1), IM_COL32(225, 240, 255, 235));
 				}
 			}
@@ -2385,8 +2385,8 @@ namespace PS4GameMenu
 			// (AI-assisted) CyberTV-style loading bar: compact dark rail, neon glow,
 			// blue/cyan fill, highlight and a real stage percentage. Needs proper testing
 			// on a 720p console output in addition to the normal 1080p path.
-			constexpr float bx = 630.0f, bw = 660.0f, bh = 14.0f;
-			const float by = s_loading_carousel ? 748.0f : 674.0f;
+			// Under the name in the start background (pic1.png) and as wide as the name.
+			constexpr float bx = 144.0f, by = 660.0f, bw = 612.0f, bh = 14.0f;
 			const float progress = static_cast<float>(std::min(s_loading_progress, 100u)) / 100.0f;
 			const float fill_width = std::max(0.0f, (bw - 4.0f) * progress);
 			if (s_loading_bar || s_loading_carousel)
@@ -2411,16 +2411,10 @@ namespace PS4GameMenu
 				}
 				char percentage[16];
 				std::snprintf(percentage, sizeof(percentage), "%u%%", std::min(s_loading_progress, 100u));
-				const float percent_width = font->CalcTextSizeA(17.0f * scale, FLT_MAX, 0.0f, percentage).x / scale;
-				draw->AddText(font, 17.0f * scale, point(960.0f - percent_width * 0.5f, by + 29),
-					IM_COL32(190, 218, 241, 255), percentage);
+				draw->AddText(font, 24.0f * scale, point(bx, by + 30), IM_COL32(190, 218, 241, 255), percentage);
 			}
 			if (!s_loading_status.empty())
-			{
-				const float status_width = font->CalcTextSizeA(18.0f * scale, FLT_MAX, 0.0f, s_loading_status.c_str()).x / scale;
-				draw->AddText(font, 18.0f * scale, point(960.0f - status_width * 0.5f, by + 62),
-					IM_COL32(213, 232, 249, 255), s_loading_status.c_str());
-			}
+				draw->AddText(font, 24.0f * scale, point(bx, by + 66), IM_COL32(213, 232, 249, 255), s_loading_status.c_str());
 			return true;
 		}
 		const auto menu_state = UnpackInGameMenuState(s_in_game_state.load(std::memory_order_acquire));

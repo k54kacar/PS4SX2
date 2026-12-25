@@ -110,7 +110,7 @@ Output:
 ps4/vm/build/package/IV0000-PSXK20001_00-PS4SX2KEMAL00001.pkg
 ```
 
-- Application: **PS4SX2 Kemal** (this fork; installs next to Phoenix's PS4SX2, which uses PCSX20007)
+- Application: **PS4SX2** (this fork; installs next to Phoenix's PS4SX2, which uses PCSX20007)
 - Title ID: **PSXK20001**
 - Package version: **01.00**
 

@@ -23,7 +23,7 @@ recompilers at run time is not affected; the recompilers and the rest of the C++
 1. **Record build:** run the workflow by hand with `pgo = record`
    (`gh workflow run build.yml -f pgo=record`). CI fetches LLVM's `compiler-rt/lib/profile` at the
    tag of the installed clang-21 and links it in. The package has its own title ID
-   (**PSXK20002**, "PS4SX2 Kemal PGO record"), so it installs next to the normal build. It runs
+   (**PSXK20002**, "PS4SX2 PGO record"), so it installs next to the normal build. It runs
    noticeably slower (PS5SX2 measured ~40%): it is for counting, not for playing.
 2. **Play** the games that matter, the heavy parts too, a few minutes each. The app writes
    `/data/PS4SX2/playtuned/ps4sx2-<start time>-<pid>.profraw` every minute and on Exit / Return to

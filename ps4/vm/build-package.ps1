@@ -17,16 +17,17 @@ $fontRoot = Join-Path $Toolchain 'samples/font/assets/fonts'
 $packageRoot = Join-Path $PSScriptRoot 'build/package'
 $packageDir = Join-Path $packageRoot ('staging-' + [Guid]::NewGuid().ToString('N'))
 # (AI-assisted) Own title ID, so this fork installs next to Phoenix's PS4SX2 (PCSX20007) instead of
-# replacing it. Both use /data/PS4SX2 for their data.
+# replacing it. Both use /data/PS4SX2 for their data. The content ID stays as it was: the PS4 may refuse
+# to install over the current app when it changes.
 $titleId = 'PSXK20001'
 $contentId = 'IV0000-PSXK20001_00-PS4SX2KEMAL00001'
-$appTitle = 'PS4SX2 Kemal'
+$appTitle = 'PS4SX2'
 switch ($Variant) {
   'normal' { }
   'pgo-record' {
     $titleId = 'PSXK20002'
     $contentId = 'IV0000-PSXK20002_00-PS4SX2KEMAL00002'
-    $appTitle = 'PS4SX2 Kemal PGO record'
+    $appTitle = 'PS4SX2 PGO record'
   }
   default { throw "Unknown package variant: $Variant" }
 }

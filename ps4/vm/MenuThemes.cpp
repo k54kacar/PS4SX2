@@ -584,24 +584,108 @@ namespace PS4Theme
 				Backdrop(c, game.title, x, y, w, h);
 		}
 
-		void DrawDisc(Canvas& c, float x, float y, float r, float turn, unsigned label)
+		// Rings with a colour for every corner; imgui blends in between. radii goes from the middle to the edge.
+		template <typename F>
+		void Rings(Canvas& c, float x, float y, float r, const float* radii, int count, F&& color)
 		{
-			c.Circle(x, y, r, Rgb(0xc9d3de));
-			for (int i = 0; i < 4; i++)
+			constexpr int Steps = 144;
+			ImDrawList* list = c.List();
+			const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+			list->PrimReserve((count - 1) * Steps * 6, count * (Steps + 1));
+			const unsigned first = list->_VtxCurrentIdx;
+			for (int i = 0; i < count - 1; i++)
 			{
-				ImVec2 points[8];
-				points[0] = ImVec2(x, y);
-				for (int j = 0; j <= 6; j++)
+				for (int j = 0; j < Steps; j++)
 				{
-					const float a = turn + static_cast<float>(i) * Pi * 0.5f + static_cast<float>(j) * 0.09f;
-					points[j + 1] = ImVec2(x + std::cos(a) * r, y + std::sin(a) * r);
+					const unsigned a = first + static_cast<unsigned>(i * (Steps + 1) + j), b = a + Steps + 1;
+					for (const unsigned v : {a, b, b + 1, a, b + 1, a + 1})
+						list->PrimWriteIdx(static_cast<ImDrawIdx>(v));
 				}
-				c.Poly(points, 8, i % 2 ? IM_COL32(120, 170, 235, 97) : IM_COL32(255, 255, 255, 158));
 			}
-			c.Circle(x, y, r * 0.42f, Rgb(label));
-			c.Ring(x, y, r - 3, IM_COL32(255, 255, 255, 178), 4);
-			c.Circle(x, y, r * 0.16f, Rgb(0xe9eef4));
-			c.Circle(x, y, r * 0.09f, Rgb(0x39424f));
+			for (int i = 0; i < count; i++)
+			{
+				for (int j = 0; j <= Steps; j++)
+				{
+					const float a = 2.0f * Pi * static_cast<float>(j) / Steps;
+					list->PrimWriteVtx(c.P(x + std::cos(a) * radii[i] * r, y + std::sin(a) * radii[i] * r), uv, c.C(color(a, radii[i])));
+				}
+			}
+		}
+
+		// The angle between two directions, 0 to pi.
+		float Apart(float a, float b)
+		{
+			const float d = std::fabs(std::fmod(a - b, 2.0f * Pi));
+			return d > Pi ? 2.0f * Pi - d : d;
+		}
+
+		constexpr float LightAngle = -0.95f; // the lamp above the disc, up and to the right
+		void DiscShadow(Canvas& c, float x, float y, float r)
+		{
+			constexpr float radii[] = {0.86f, 1.0f, 1.09f, 1.2f};
+			Rings(c, x, y + r * 0.055f, r, radii, 4, [](float, float q) {
+				return IM_COL32(0, 0, 0, q < 0.9f ? 150 : q < 1.05f ? 118 : q < 1.15f ? 38 : 0);
+			});
+		}
+
+		// The shiny side: brushed metal, and the light of the lamp broken into colours.
+		ImU32 DiscMetal(float a, float q, float turn, float colors)
+		{
+			const float metal = 0.71f + 0.13f * std::cos(2.0f * (a - LightAngle)) + 0.045f * std::cos(5.0f * a + 1.3f) + 0.03f * std::cos(9.0f * a - 0.4f);
+			float rgb[3] = {metal * 0.97f, metal * 1.0f, metal * 1.05f};
+			for (const float lamp : {LightAngle, LightAngle + Pi, LightAngle + 1.9f})
+			{
+				const float width = lamp == LightAngle ? 0.5f : 0.34f, d = Apart(a, lamp);
+				const float light = std::exp(-(d * d) / (width * width)) * (lamp == LightAngle ? 1.0f : 0.72f) * colors;
+				const float side = std::sin(a - lamp);
+				const float phase = q * 5.6f + side * 4.4f + std::sin(turn) * 0.9f;
+				for (int k = 0; k < 3; k++)
+					rgb[k] += light * (0.11f + 0.26f * std::cos(phase - static_cast<float>(k) * 2.09f));
+			}
+			const auto byte = [](float v) { return static_cast<int>(std::min(std::max(v, 0.0f), 1.0f) * 255.0f + 0.5f); };
+			return IM_COL32(byte(rgb[0]), byte(rgb[1]), byte(rgb[2]), 255);
+		}
+
+		void DiscHub(Canvas& c, float x, float y, float r)
+		{
+			constexpr float radii[] = {0.125f, 0.2f, 0.29f};
+			Rings(c, x, y, r, radii, 3, [](float a, float q) {
+				const int v = static_cast<int>(196.0f + 34.0f * std::cos(2.0f * (a - LightAngle)) - (q > 0.25f ? 26.0f : 0.0f));
+				return IM_COL32(v - 6, v, v + 8, 255);
+			});
+			c.Ring(x, y, r * 0.29f, IM_COL32(40, 48, 60, 120), 2);
+			c.Ring(x, y, r * 0.235f, IM_COL32(255, 255, 255, 120), 2);
+			c.Ring(x, y, r * 0.225f, IM_COL32(40, 48, 60, 70), 2);
+			c.Ring(x, y, r * 0.127f, IM_COL32(30, 36, 46, 170), 2.5f);
+		}
+
+		// The shiny side of a PS2 DVD.
+		void DrawSilverDisc(Canvas& c, float x, float y, float r, float turn)
+		{
+			DiscShadow(c, x, y, r);
+			float radii[15];
+			for (int i = 0; i < 15; i++)
+				radii[i] = 0.36f + 0.61f * static_cast<float>(i) / 14.0f;
+			Rings(c, x, y, r, radii, 15, [turn](float a, float q) { return DiscMetal(a, q, turn, 1.0f); });
+			constexpr float inner[] = {0.29f, 0.36f}, edge[] = {0.97f, 1.0f};
+			Rings(c, x, y, r, inner, 2, [turn](float a, float q) { return DiscMetal(a, q, turn, 0.15f); });
+			Rings(c, x, y, r, edge, 2, [turn](float a, float q) { return DiscMetal(a + 0.6f, q, turn, 0.1f); });
+			for (const float q : {0.36f, 0.52f, 0.71f, 0.86f, 0.965f})
+				c.Ring(x, y, r * q, IM_COL32(20, 28, 42, q > 0.9f || q < 0.4f ? 80 : 20), 1.6f);
+			DiscHub(c, x, y, r);
+			c.Ring(x, y, r - 1, IM_COL32(255, 255, 255, 190), 2.5f);
+		}
+
+		// (AI-assisted) The Disc page: a disc half out of its case. The group keeps the middle and the height of a disc with radius r.
+		void DrawDisc(Canvas& c, const Game& game, float x, float y, float r, float turn, bool out)
+		{
+			const float h = r * 2.0f, w = h * 0.705f, d = r * 0.94f, slide = out ? 1.36f : 1.2f;
+			const float left = x - (w + d * slide) * 0.5f;
+			DrawSilverDisc(c, left + w + d * (slide - 1.0f), y, d, turn);
+			c.Shadow(left, y - r + 12, w, h, 0.75f, 34);
+			DrawCover(c, game, left, y - r, w, h, 640, 8);
+			c.GradH(left, y - r, 16, h, IM_COL32(255, 255, 255, 70), IM_COL32(255, 255, 255, 0));
+			c.Frame(left, y - r, w, h, IM_COL32(255, 255, 255, 60), 2, 8);
 		}
 
 		const Game* Selected(const Launcher& l)
@@ -950,7 +1034,7 @@ namespace PS4Theme
 			if (l.page == Page::Disc)
 			{
 				if (IsGame(game))
-					DrawDisc(c, W / 2, 470, 260, l.copying ? static_cast<float>(std::fmod(s.time * 2.0, 2.0 * Pi)) : 0.5f, InkOf(game->title));
+					DrawDisc(c, *game, W / 2, 470, 260, l.copying ? static_cast<float>(std::fmod(s.time * 2.0, 2.0 * Pi)) : 0.5f, l.copying);
 				else
 					c.Ring(W / 2, 470, 258, IM_COL32(255, 255, 255, 115), 4);
 				c.Text(game ? game->title : "No disc in the drive", W / 2, 838, 58, white, Bold | Center, 1600);
@@ -1059,7 +1143,7 @@ namespace PS4Theme
 			if (l.page == Page::Disc)
 			{
 				if (IsGame(game))
-					DrawDisc(c, 560, 500, 270, l.copying ? static_cast<float>(std::fmod(s.time * 2.0, 2.0 * Pi)) : 0.5f, InkOf(game->title));
+					DrawDisc(c, *game, 560, 500, 270, l.copying ? static_cast<float>(std::fmod(s.time * 2.0, 2.0 * Pi)) : 0.5f, l.copying);
 				else
 					c.Ring(560, 500, 268, Rgb(0x7fa6f2), 5);
 				if (l.copying)
@@ -1276,7 +1360,7 @@ namespace PS4Theme
 				c.Para(DiscLine(l, game), ax + 120, 670, 26, Rgb(0xe3eaf6), 660, Plain, 1.35f, 4);
 				if (IsGame(game))
 				{
-					DrawDisc(c, 1530, 640, 200, l.copying ? static_cast<float>(std::fmod(s.time * 2.0, 2.0 * Pi)) : 0.4f, InkOf(game->title));
+					DrawDisc(c, *game, 1530, 640, 200, l.copying ? static_cast<float>(std::fmod(s.time * 2.0, 2.0 * Pi)) : 0.4f, l.copying);
 					if (l.copying)
 					{
 						s.live = true;
