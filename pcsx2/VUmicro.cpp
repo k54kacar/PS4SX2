@@ -74,6 +74,11 @@ void BaseVUmicroCPU::ExecuteBlockJIT(BaseVUmicroCPU* cpu, bool interlocked)
 
 		if (delta > 0)
 		{
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+			if (cpu == &CpuMicroVU0) [[likely]]
+				PS4RunVu0(CalculateMinRunCycles(delta, interlocked));
+			else
+#endif
 			cpu->Execute(CalculateMinRunCycles(delta, interlocked)); // Execute the time since the last call
 		}
 	}

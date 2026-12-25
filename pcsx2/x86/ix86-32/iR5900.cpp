@@ -21,6 +21,7 @@
 #include "x86/iR5900Analysis.h"
 
 #include <atomic>
+#include <cstdio>
 #include "common/AlignedMalloc.h"
 #include "common/FastJmp.h"
 #include "common/HeapArray.h"
@@ -467,6 +468,17 @@ static const void* DispatchPageReset = nullptr;
 static const void* UnmappedRecLUTPage = nullptr;
 #if defined(PCSX2_PS4_VM_BOOT)
 extern void VMHostPoll();
+#endif
+
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) For the CPU sampler (ps4/core/CPUSamplerPS4.cpp): where each translated block is and which code of the
+// game it came from: "<address> <PS2 address> <instructions> <bytes>".
+void PS4WriteBlockList(std::FILE* file)
+{
+	recBlocks.ForEach([file](const BASEBLOCKEX& block) {
+		std::fprintf(file, "%llx %x %u %u\n", static_cast<unsigned long long>(block.fnptr), block.startpc, block.size, block.x86size);
+	});
+}
 #endif
 
 static void recEventTest()

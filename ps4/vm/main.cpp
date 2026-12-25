@@ -5,6 +5,7 @@
 #include "VMManager.h"
 #include "Host.h"
 #include "MTGS.h"
+#include "OrbisEEProf.h"
 #include "GS/GS.h"
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
@@ -494,6 +495,10 @@ static void ApplyGameAspect(unsigned aspect)
 	ProbeLog("Aspect ratio applied: index=%u\n", aspect);
 }
 
+static void HostPollNow();
+
+// Called at every whole event test, ~100,000 times a second: only the gate is here, so that the long function below is
+// not brought into the instruction cache just to leave it again.
 void VMHostPoll()
 {
 	++s_host_poll_calls;
@@ -510,6 +515,11 @@ void VMHostPoll()
 		if (!s_host_poll_gate.ShouldCheckClock(cpuRegs.cycle))
 			return;
 	}
+	HostPollNow();
+}
+
+static __noinline void HostPollNow()
+{
 	VMHostDrainCPUQueue();
 	const VMState vm_state = VMManager::GetState();
 	if (vm_state != VMState::Running && vm_state != VMState::Paused)
@@ -614,6 +624,16 @@ void VMHostPoll()
 				rate(stats[1] - std::exchange(s_last_packets[0], stats[1])), rate(waits.vif1_in_place),
 				rate(stats[4] - std::exchange(s_last_packets[1], stats[4])),
 				rate(stats[5] - std::exchange(s_last_packets[2], stats[5])), rate(waits.vu_kicks_saved), rate(waits.vif1_packets));
+			ProbeLog("Turns per second: vu0_starts=%.0f vu0_at_once=%.0f vu0_runs=%.0f iop_turns=%.0f iop_idle=%.0f\n",
+				rate(waits.vu0_starts), rate(waits.vu0_at_once), rate(waits.vu0_runs), rate(waits.iop_turns), rate(waits.iop_idle_turns));
+			// What the EE thread waited for: milliseconds a second, and the longest single wait.
+			const auto wait = [&rate](PS4EEWait::Kind kind) { return rate(PS4EEWait::s_times[kind].ticks) / 1.6e6; };
+			const auto longest = [](PS4EEWait::Kind kind) { return static_cast<double>(PS4EEWait::s_times[kind].longest) / 1.6e6; };
+			ProbeLog("EE waits: ms_per_s vu1=%.1f gs=%.1f frames=%.1f ring=%.1f limiter=%.1f disc=%.1f longest_ms vu1=%.1f gs=%.1f frames=%.1f ring=%.1f limiter=%.1f disc=%.1f\n",
+				wait(PS4EEWait::VU1), wait(PS4EEWait::GS), wait(PS4EEWait::Frames), wait(PS4EEWait::Ring), wait(PS4EEWait::Limiter), wait(PS4EEWait::Disc),
+				longest(PS4EEWait::VU1), longest(PS4EEWait::GS), longest(PS4EEWait::Frames), longest(PS4EEWait::Ring), longest(PS4EEWait::Limiter), longest(PS4EEWait::Disc));
+			for (PS4EEWait::Time& time : PS4EEWait::s_times)
+				time = {};
 			if (PS4EEEventProfile::s_sampling.enabled)
 			{
 				const auto& due = waits.due;
@@ -1310,6 +1330,8 @@ static void* RunVM(void*)
 		PS4WaitSkip::s_on.vif1_packets = on("/data/PS4SX2/vm-no-vif1-packets");
 		PS4WaitSkip::s_on.vu_entry_cache = on("/data/PS4SX2/vm-no-vu-entry-cache");
 		PS4WaitSkip::s_on.light_events = on("/data/PS4SX2/vm-no-light-events");
+		PS4WaitSkip::s_on.vu0_short = on("/data/PS4SX2/vm-no-vu0-short");
+		PS4WaitSkip::s_on.iop_idle = on("/data/PS4SX2/vm-no-iop-idle");
 		// The ring to the VU1 thread: 16 MB, so each lap writes memory that has left the caches long ago. To try a
 		// smaller one: a file vm-vu-ring-kb with the size in KB (256 to 16384); vm-ring-prefetch asks for its lines early.
 		unsigned ring_kb = 16384;
@@ -1336,6 +1358,8 @@ static void* RunVM(void*)
 			g_orbis_pfw.load(std::memory_order_relaxed) ? "on" : "off");
 		ProbeLog("VU programs: vu_entry_cache=%s (disable with /data/PS4SX2/vm-no-vu-entry-cache)\n", PS4WaitSkip::s_on.vu_entry_cache ? "on" : "off");
 		ProbeLog("EE events: light_events=%s (disable with /data/PS4SX2/vm-no-light-events)\n", PS4WaitSkip::s_on.light_events ? "on" : "off");
+		ProbeLog("Shorter turns: vu0_short=%s iop_idle=%s (disable with /data/PS4SX2/vm-no-vu0-short, vm-no-iop-idle)\n",
+			PS4WaitSkip::s_on.vu0_short ? "on" : "off", PS4WaitSkip::s_on.iop_idle ? "on" : "off");
 	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;

@@ -19,16 +19,30 @@ static bool mvuNeedsFPCRUpdate(mV)
 	return EmuConfig.Cpu.FPUFPCR.bitmask != (isVU0 ? EmuConfig.Cpu.VU0FPCR.bitmask : EmuConfig.Cpu.VU1FPCR.bitmask);
 }
 
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+static bool s_ps4_vu0_short = false; // how VU0's dispatcher below was made
+#endif
+
 // Generates the code for entering/exit recompiled blocks
 void mVUdispatcherAB(mV)
 {
 	mVU.startFunct = xGetAlignedCallTarget();
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+	// (AI-assisted) The short route for VU0: PS4RunVu0 (microVU.cpp) finds the entry point itself, gives it as the only
+	// argument and does what mVUcleanUp does after the program.
+	const bool short_route = isVU0 && PS4WaitSkip::s_on.vu0_short;
+	if (isVU0)
+		s_ps4_vu0_short = short_route;
+#else
+	constexpr bool short_route = false;
+#endif
 
 	{
 		xScopedStackFrame frame(false, true);
 
 		// = The caller has already put the needed parameters in ecx/edx:
-		if (!isVU1) xFastCall((void*)mVUexecuteVU0, arg1reg, arg2reg);
+		if (short_route) {}
+		else if (!isVU1) xFastCall((void*)mVUexecuteVU0, arg1reg, arg2reg);
 		else        xFastCall((void*)mVUexecuteVU1, arg1reg, arg2reg);
 
 		// Load VU's MXCSR state
@@ -67,7 +81,8 @@ void mVUdispatcherAB(mV)
 		xMOV(gprF3, ptr32[&mVU.regs().micro_statusflags[3]]);
 
 		// Jump to Recompiled Code Block
-		xJMP(rax);
+		if (short_route) xJMP(arg1reg); // nothing above touches it
+		else             xJMP(rax);
 
 		mVU.exitFunct = x86Ptr;
 
@@ -77,7 +92,8 @@ void mVUdispatcherAB(mV)
 
 		// = The first two DWORD or smaller arguments are passed in ECX and EDX registers;
 		//              all other arguments are passed right to left.
-		if (!isVU1) xFastCall((void*)mVUcleanUpVU0);
+		if (short_route) {}
+		else if (!isVU1) xFastCall((void*)mVUcleanUpVU0);
 		else        xFastCall((void*)mVUcleanUpVU1);
 	}
 
@@ -314,6 +330,16 @@ static void mVUGenerateCompareState(mV)
 // Execution Functions
 //------------------------------------------------------------------
 
+#ifdef ORBIS_MVU_ENTRY_CACHE
+// The place of a recent lookup in the table (see mVUexecute).
+static __fi microVU::EntryCacheSlot& mVUentrySlot(microVU& mVU, u32 pc, u32 progStart, u64 quick)
+{
+	u32 h = (pc >> 3) ^ ((progStart >> 3) << 5) ^ static_cast<u32>(quick) ^ static_cast<u32>(quick >> 29);
+	h *= 0x9E3779B1u;
+	return mVU.entryCache[h >> 26];
+}
+#endif
+
 // Executes for number of cycles
 _mVUt void* mVUexecute(u32 startPC, u32 cycles)
 {
@@ -347,9 +373,7 @@ _mVUt void* mVUexecute(u32 startPC, u32 cycles)
 		const u32 pc = startPC & vuLimit;
 		const u32 progStart = ::vuRegs[vuIndex].start_pc;
 		const u64 quick = lp.quick64[0];
-		u32 h = (pc >> 3) ^ ((progStart >> 3) << 5) ^ static_cast<u32>(quick) ^ static_cast<u32>(quick >> 29);
-		h *= 0x9E3779B1u;
-		microVU::EntryCacheSlot& slot = mVU.entryCache[h >> 26];
+		microVU::EntryCacheSlot& slot = mVUentrySlot(mVU, pc, progStart, quick);
 		if (slot.generation == mVU.entryCacheGeneration && slot.entry && slot.quick == quick &&
 			slot.startPC == pc && slot.progStartPC == progStart)
 		{

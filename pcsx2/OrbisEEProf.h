@@ -9,13 +9,54 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 
 extern std::atomic<int> g_orbis_ee_waiting;
 
+// (AI-assisted) What the EE thread waited for since the last log line ("EE waits", ps4/vm/main.cpp), in time stamp ticks.
+// Only written and read by the EE thread: a wait of another thread is of the kind None.
+namespace PS4EEWait
+{
+	enum Kind
+	{
+		VU1, // the VU1 thread's programs
+		GS, // the GS thread's work
+		Frames, // the GS thread is too many frames behind
+		Ring, // no room for more work for the VU1 or GS thread
+		Limiter, // the game is fast enough
+		Disc, // the game file or disc
+		None
+	};
+	struct Time
+	{
+		std::uint64_t ticks = 0, longest = 0, count = 0;
+	};
+	inline Time s_times[None];
+} // namespace PS4EEWait
+
 struct OrbisEEWaitScope
 {
-	OrbisEEWaitScope() { g_orbis_ee_waiting.fetch_add(1, std::memory_order_relaxed); }
-	~OrbisEEWaitScope() { g_orbis_ee_waiting.fetch_sub(1, std::memory_order_relaxed); }
+	explicit OrbisEEWaitScope(PS4EEWait::Kind kind = PS4EEWait::None)
+		: m_kind(kind)
+		, m_start(kind == PS4EEWait::None ? 0 : __builtin_ia32_rdtsc())
+	{
+		g_orbis_ee_waiting.fetch_add(1, std::memory_order_relaxed);
+	}
+	~OrbisEEWaitScope()
+	{
+		g_orbis_ee_waiting.fetch_sub(1, std::memory_order_relaxed);
+		if (m_kind == PS4EEWait::None)
+			return;
+		const std::uint64_t ticks = __builtin_ia32_rdtsc() - m_start;
+		PS4EEWait::Time& time = PS4EEWait::s_times[m_kind];
+		time.ticks += ticks;
+		time.longest = ticks > time.longest ? ticks : time.longest;
+		++time.count;
+	}
 	OrbisEEWaitScope(const OrbisEEWaitScope&) = delete;
 	OrbisEEWaitScope& operator=(const OrbisEEWaitScope&) = delete;
+
+private:
+	const PS4EEWait::Kind m_kind;
+	const std::uint64_t m_start;
 };

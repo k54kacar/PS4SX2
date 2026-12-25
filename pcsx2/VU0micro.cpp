@@ -7,6 +7,10 @@
 #include "Common.h"
 #include "VUmicro.h"
 
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/WaitSkipPS4.h"
+#endif
+
 #include <cmath>
 
 using namespace R5900;
@@ -64,6 +68,17 @@ void vu0ExecMicro(u32 addr) {
 	VU0.cycle = cpuRegs.cycle;
 	if ((s32)addr != -1) VU0.VI[REG_TPC].UL = addr & 0x1FF;
 
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+	++PS4WaitSkip::s_count.vu0_starts;
+	if (CpuVU0 == &CpuMicroVU0) [[likely]] // (AI-assisted) the same steps, without the calls in between
+	{
+		VU0.start_pc = VU0.VI[REG_TPC].UL << 3;
+		_vuExecMicroDebug(VU0);
+		PS4RunVu0(16); // CalculateMinRunCycles(0, false)
+		PS4WaitSkip::s_count.vu0_at_once += !(VU0.VI[REG_VPU_STAT].UL & 1);
+		return;
+	}
+#endif
 	CpuVU0->SetStartPC(VU0.VI[REG_TPC].UL << 3);
 	_vuExecMicroDebug(VU0);
 	CpuVU0->ExecuteBlock(1);

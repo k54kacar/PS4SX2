@@ -488,7 +488,7 @@ __ri void VU_Thread::WaitOnSize(s32 size)
 			return;
 	}
 	struct OrbisRingTimer { unsigned long long t0 = __builtin_ia32_rdtsc(); ~OrbisRingTimer() { g_orbis_ee_vuring_ticks += __builtin_ia32_rdtsc() - t0; } } orbis_ring_timer; // eerec-281
-	OrbisEEWaitScope orbis_wait; // vk-285-8
+	OrbisEEWaitScope orbis_wait(PS4EEWait::Ring); // vk-285-8
 	for (;;)
 	{
 		s32 readPos = GetReadPos();
@@ -536,7 +536,7 @@ void VU_Thread::OrbisWaitLapStart(s32 null_pos)
 		return;
 	m_orbis_lap_waits++;
 	struct OrbisRingTimer { unsigned long long t0 = __builtin_ia32_rdtsc(); ~OrbisRingTimer() { g_orbis_ee_vuring_ticks += __builtin_ia32_rdtsc() - t0; } } orbis_ring_timer;
-	OrbisEEWaitScope orbis_wait;
+	OrbisEEWaitScope orbis_wait(PS4EEWait::Ring);
 	do
 	{
 		KickStart();
@@ -857,7 +857,7 @@ void VU_Thread::WaitVU()
 	MTVU_LOG("MTVU - WaitVU!");
 	FlushKick(); // vk-285-84: WaitForEmpty takes a spinning or sleeping thread as done
 	const unsigned long long t0 = __builtin_ia32_rdtsc(); // eerec-281
-	OrbisEEWaitScope orbis_wait; // vk-285-8
+	OrbisEEWaitScope orbis_wait(PS4EEWait::VU1); // vk-285-8
 	semaEvent.WaitForEmpty();
 	g_orbis_ee_waitvu_ticks += __builtin_ia32_rdtsc() - t0;
 }

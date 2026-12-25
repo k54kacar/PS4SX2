@@ -7,6 +7,7 @@
 #include "Config.h"
 #include "Host.h"
 #include "IconsFontAwesome.h"
+#include "OrbisEEProf.h"
 
 #include "common/Assertions.h"
 #include "common/Console.h"
@@ -447,7 +448,11 @@ void DoCDVDclose()
 s32 DoCDVDreadSector(u8* buffer, u32 lsn, int mode)
 {
 	CheckNullCDVD();
-	int ret = CDVD->readSector(buffer, lsn, mode);
+	int ret;
+	{
+		OrbisEEWaitScope disc_wait(PS4EEWait::Disc); // (AI-assisted) measured, see OrbisEEProf.h
+		ret = CDVD->readSector(buffer, lsn, mode);
+	}
 
 	if (ret == 0 && blockDumpFile.IsOpened())
 	{
@@ -493,7 +498,11 @@ s32 DoCDVDreadTrack(u32 lsn, int mode)
 	// Orbis: CDVD read profiler (suspect for per-slice IOP stalls).
 	static unsigned cd_n = 0; static double cd_ms = 0;
 	const auto cd_t0 = std::chrono::steady_clock::now();
-	s32 ret = CDVD->readTrack(lsn, mode);
+	s32 ret;
+	{
+		OrbisEEWaitScope disc_wait(PS4EEWait::Disc);
+		ret = CDVD->readTrack(lsn, mode);
+	}
 	cd_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cd_t0).count();
 	if ((++cd_n % 200) == 0)
 	{
@@ -506,7 +515,11 @@ s32 DoCDVDreadTrack(u32 lsn, int mode)
 s32 DoCDVDgetBuffer(u8* buffer)
 {
 	CheckNullCDVD();
-	const int ret = CDVD->getBuffer(buffer);
+	int ret;
+	{
+		OrbisEEWaitScope disc_wait(PS4EEWait::Disc);
+		ret = CDVD->getBuffer(buffer);
+	}
 
 	if (ret == 0 && blockDumpFile.IsOpened())
 	{

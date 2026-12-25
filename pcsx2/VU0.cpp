@@ -67,7 +67,11 @@ __fi void _vu0run(bool breakOnMbit, bool addCycles, bool sync_only) {
 	}
 
 	do { // Run VU until it finishes or M-Bit
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+		PS4ExecuteVu0(runCycles);
+#else
 		CpuVU0->Execute(runCycles);
+#endif
 	} while ((VU0.VI[REG_VPU_STAT].UL & 1)						// E-bit Termination
 	  &&	!sync_only && (!breakOnMbit || (!(VU0.flags & VUFLAG_MFLAGSET) && (s32)(cpuRegs.cycle - VU0.cycle) > 0)));	// M-bit Break
 
@@ -75,6 +79,11 @@ __fi void _vu0run(bool breakOnMbit, bool addCycles, bool sync_only) {
 	if (addCycles)
 	{
 		cpuRegs.cycle += (VU0.cycle - startcycle);
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+		if (THREAD_VU1) // (AI-assisted) all that ExecuteBlock does then
+			vu1Thread.Get_MTVUChanges();
+		else
+#endif
 		CpuVU1->ExecuteBlock(0); // Catch up VU1 as it's likely fallen behind
 
 		if(VU0.VI[REG_VPU_STAT].UL & 1)

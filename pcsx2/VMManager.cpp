@@ -2369,7 +2369,7 @@ void VMManager::Internal::Throttle()
 		unsigned long long t0 = __builtin_ia32_rdtsc();
 		~OrbisThrottleTimer() { g_orbis_ee_throttle_ticks += __builtin_ia32_rdtsc() - t0; }
 	} orbis_throttle_timer; // eerec-281
-	OrbisEEWaitScope orbis_wait; // vk-285-8
+	OrbisEEWaitScope orbis_wait(PS4EEWait::Limiter); // vk-285-8
 	if (s_target_speed == 0.0f || s_use_vsync_for_timing)
 		return;
 

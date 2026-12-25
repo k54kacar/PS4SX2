@@ -31,6 +31,10 @@
 #include "common/Perf.h"
 #include "DebugTools/Breakpoints.h"
 
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/WaitSkipPS4.h"
+#endif
+
 // Orbis on-screen boot console (live IOP feed). Header is ours (port).
 #include "debug_overlay.h"
 
@@ -90,6 +94,16 @@ static BASEBLOCKEX* s_pCurBlockEx = nullptr;
 static u32 s_nEndBlock = 0; // what psxpc the current block ends
 static u32 s_branchTo;
 static bool s_nBlockFF;
+
+#if defined(PCSX2_PS4_VM_BOOT)
+// The IOP's idle loop, see PS4IopIdleTurn.
+static struct
+{
+	u32 pc = 0xffffffff; // as in psxRegs.pc
+	uptr code = 0; // its translation; the block has another one after it was cleared
+	const BASEBLOCK* block = nullptr;
+} s_idle_loop;
+#endif
 
 static u32 s_saveConstRegs[32];
 static u32 s_saveHasConstReg = 0, s_saveFlushedConstReg = 0;
@@ -987,6 +1001,9 @@ static void recReserve()
 void recResetIOP()
 {
 	DevCon.WriteLn("iR3000A Recompiler reset.");
+#if defined(PCSX2_PS4_VM_BOOT)
+	s_idle_loop = {};
+#endif
 
 	if (CHECK_EXTRAMEM != extraRam)
 	{
@@ -1078,10 +1095,37 @@ static void iopClearRecLUT(BASEBLOCK* base, int count)
 		base[i].SetFnptr((uptr)iopJITCompile);
 }
 
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) The IOP's idle thread is an endless loop ("j itself; nop"). In four games 75 to 89% of the ~100,000 turns
+// a second that the EE gives the IOP begin and end there, and all that its translated code does then is moving the
+// cycle counts on (iPsxBranchTest with s_nBlockFF). The same sums here, without going in and out of the translated code.
+// Off with vm-no-iop-idle.
+static __fi bool PS4IopIdleTurn()
+{
+	if (psxRegs.pc != s_idle_loop.pc || s_idle_loop.block->GetFnptr() != s_idle_loop.code ||
+		psxRegs.iopCycleEE <= 0 || psxRegs.iopCycleEECarry != 0)
+		return false;
+	const u64 cycles = (static_cast<u64>(psxRegs.iopCycleEE) + 7) >> 3;
+	if (static_cast<s64>(psxRegs.cycle + cycles - psxRegs.iopNextEventCycle) > 0)
+		return false; // an event comes first
+	psxRegs.cycle += cycles;
+	psxRegs.iopCycleEE = static_cast<s32>(static_cast<u32>(psxRegs.iopCycleEE) - static_cast<u32>(cycles * 8));
+	return true;
+}
+#endif
+
 static __noinline s32 recExecuteBlock(s32 eeCycles)
 {
 	psxRegs.iopBreak = 0;
 	psxRegs.iopCycleEE = eeCycles;
+#if defined(PCSX2_PS4_VM_BOOT)
+	++PS4WaitSkip::s_count.iop_turns;
+	if (PS4IopIdleTurn())
+	{
+		++PS4WaitSkip::s_count.iop_idle_turns;
+		return psxRegs.iopCycleEE;
+	}
+#endif
 
 #ifdef PCSX2_DEVBUILD
 	//if (SysTrace.SIF.IsActive())
@@ -1888,6 +1932,18 @@ StartRecomp:
 	Perf::iop.RegisterPC((void*)s_pCurBlockEx->fnptr, s_pCurBlockEx->x86size, s_pCurBlockEx->startpc);
 
 	recPtr = xGetPtr();
+
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (PS4WaitSkip::s_on.iop_idle && EmuConfig.Speedhacks.WaitLoop && s_nBlockFF && !(psxHu32(HW_ICFG) & (1 << 3)) &&
+		s_nEndBlock == startpc + 8 && (iopMemRead32(startpc) >> 26) == 2 && iopMemRead32(startpc + 4) == 0) // j itself; nop
+	{
+		s_idle_loop.pc = startpc;
+		s_idle_loop.code = s_pCurBlock->GetFnptr();
+		s_idle_loop.block = s_pCurBlock;
+	}
+	else if (startpc == s_idle_loop.pc)
+		s_idle_loop = {};
+#endif
 
 	pxAssert((g_psxHasConstReg & g_psxFlushedConstReg) == g_psxHasConstReg);
 

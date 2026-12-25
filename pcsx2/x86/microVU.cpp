@@ -370,8 +370,77 @@ void recMicroVU0::SetStartPC(u32 startPC)
 	VU0.start_pc = startPC;
 }
 
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+static __noinline void* PS4SearchVu0Entry(u32 start_pc, u32 cycles) { return mVUexecute<0>(start_pc, cycles); }
+
+// (AI-assisted) recMicroVU0::Execute in one piece. 24 The Game starts or continues a VU0 program about 200,000 times a
+// second, by way of five small functions in five places (Execute, mVUexecuteVU0, mVUexecute, mVUcleanUpVU0 and the
+// dispatcher between them), whose first instructions often had to come from the slow memory. The usual case is done here:
+// a recent lookup that still holds, and an end without cycle skipping. The rest goes to the original functions.
+// Off with vm-no-vu0-short.
+void PS4RunVu0(u32 cycles)
+{
+	VU0.flags &= ~VUFLAG_MFLAGSET;
+
+	if (!(VU0.VI[REG_VPU_STAT].UL & 1))
+		return;
+	VU0.VI[REG_TPC].UL <<= 3;
+	++PS4WaitSkip::s_count.vu0_runs;
+
+	microVU& mVU = microVU0;
+	const u32 start_pc = VU0.VI[REG_TPC].UL;
+	if (s_ps4_vu0_short) [[likely]]
+	{
+		void* entry = nullptr;
+		const microRegInfo& state = mVU.prog.lpState;
+		if (start_pc <= 0xfff && !state.needExactMatch && PS4WaitSkip::s_on.vu_entry_cache) [[likely]]
+		{
+			// As in mVUexecute.
+			const u32 pc = start_pc & 0xff8;
+			const u32 program_start = VU0.start_pc;
+			const u64 quick = state.quick64[0];
+			const microVU::EntryCacheSlot& slot = mVUentrySlot(mVU, pc, program_start, quick);
+			if (slot.generation == mVU.entryCacheGeneration && slot.entry && slot.quick == quick &&
+				slot.startPC == pc && slot.progStartPC == program_start) [[likely]]
+			{
+				mVU.cycles = cycles;
+				mVU.totalCycles = cycles;
+				mVU.prog.isSame = -1;
+				mVU.prog.cur = slot.prog;
+				entry = slot.entry;
+			}
+		}
+		if (!entry) [[unlikely]]
+			entry = PS4SearchVu0Entry(start_pc, cycles);
+
+		reinterpret_cast<void (*)(void*)>(mVU.startFunct)(entry);
+
+		// As in mVUcleanUp.
+		if (mVU.prog.x86ptr < mVU.prog.x86start || mVU.prog.x86ptr >= mVU.prog.x86end || EmuConfig.Speedhacks.EECycleSkip != 0) [[unlikely]]
+			mVUcleanUpVU0();
+		else
+		{
+			mVU.cycles = mVU.totalCycles - std::max(0, mVU.cycles);
+			VU0.cycle += mVU.cycles;
+		}
+	}
+	else
+		((mVUrecCall)mVU.startFunct)(start_pc, cycles);
+
+	VU0.VI[REG_TPC].UL >>= 3;
+	if (VU0.flags & 0x4)
+	{
+		VU0.flags &= ~0x4;
+		hwIntcIrq(6);
+	}
+}
+#endif
+
 void recMicroVU0::Execute(u32 cycles)
 {
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+	PS4RunVu0(cycles);
+#else
 	VU0.flags &= ~VUFLAG_MFLAGSET;
 
 	if (!(VU0.VI[REG_VPU_STAT].UL & 1))
@@ -385,6 +454,7 @@ void recMicroVU0::Execute(u32 cycles)
 		microVU0.regs().flags &= ~0x4;
 		hwIntcIrq(6);
 	}
+#endif
 }
 
 void recMicroVU1::SetStartPC(u32 startPC)

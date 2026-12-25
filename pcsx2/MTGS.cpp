@@ -354,7 +354,7 @@ void MTGS::PostVsyncStart(bool registers_written)
 	{
 		vu1Thread.FlushKick(); // vk-285-84: before the EE waits on the GS (which may wait on VU1)
 		const unsigned long long t0 = __builtin_ia32_rdtsc(); // eerec-281
-		OrbisEEWaitScope orbis_wait; // vk-285-8
+		OrbisEEWaitScope orbis_wait(PS4EEWait::Frames); // vk-285-8
 		s_sem_Vsync.Wait();
 		g_orbis_ee_vsyncq_ticks += __builtin_ia32_rdtsc() - t0;
 	}
@@ -882,7 +882,7 @@ void MTGS::WaitGS(bool syncRegs, bool weakWait, bool isMTVU)
 #endif
 	{
 		const unsigned long long t0 = __builtin_ia32_rdtsc();
-		OrbisEEWaitScope orbis_wait; // vk-285-8
+		OrbisEEWaitScope orbis_wait(isMTVU ? PS4EEWait::None : PS4EEWait::GS); // vk-285-8
 		if (!s_sem_event.WaitForEmpty())
 			pxFailRel("MTGS Thread Died");
 		g_orbis_ee_waitgs_ticks += __builtin_ia32_rdtsc() - t0;
@@ -935,7 +935,7 @@ bool MTGS::TimedWaitGS(u32 timeout_ms, bool syncRegs, bool weakWait, bool isMTVU
 		return true;
 	}
 	const unsigned long long t0 = __builtin_ia32_rdtsc();
-	OrbisEEWaitScope orbis_wait;
+	OrbisEEWaitScope orbis_wait(isMTVU ? PS4EEWait::None : PS4EEWait::GS);
 	const bool ok = s_sem_event.TimedWaitForEmpty(timeout_ms);
 	g_orbis_ee_waitgs_ticks += __builtin_ia32_rdtsc() - t0;
 	++g_orbis_ee_waitgs_n;
@@ -1046,7 +1046,7 @@ void MTGS::GenericStall(uint size)
 		vu1Thread.FlushKick(); // vk-285-84: the GS may be waiting on a VU1 program's XGKICK
 #endif
 		struct OrbisStallTimer { unsigned long long t0 = __builtin_ia32_rdtsc(); ~OrbisStallTimer() { g_orbis_ee_stall_ticks += __builtin_ia32_rdtsc() - t0; ++g_orbis_ee_stall_n; } } orbis_stall_timer;
-		OrbisEEWaitScope orbis_wait; // vk-285-8
+		OrbisEEWaitScope orbis_wait(PS4EEWait::Ring); // vk-285-8
 		// writepos will overlap readpos if we commit the data, so we need to wait until
 		// readpos is out past the end of the future write pos, or until it wraps around
 		// (in which case writepos will be >= readpos).
@@ -1508,7 +1508,7 @@ bool Gif_MTGS_WaitRead(std::atomic<int>& readAmount, s32 extra, s32 target)
 	vu1Thread.FlushKick();
 	MTGS::SetEvent();
 	const unsigned long long t0 = __builtin_ia32_rdtsc();
-	OrbisEEWaitScope orbis_wait;
+	OrbisEEWaitScope orbis_wait(PS4EEWait::GS);
 	bool reached = true;
 	for (u32 spin = 0; readAmount.load(std::memory_order_acquire) + extra > target; spin++)
 	{

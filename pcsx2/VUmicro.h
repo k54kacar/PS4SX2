@@ -168,6 +168,19 @@ extern BaseVUmicroCPU* CpuVU0;
 extern BaseVUmicroCPU* CpuVU1;
 
 
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+extern void PS4RunVu0(u32 cycles); // (AI-assisted) CpuMicroVU0.Execute(cycles), microVU.cpp
+
+// CpuVU0->Execute(cycles) without the detour over the table of virtual functions.
+static __fi void PS4ExecuteVu0(u32 cycles)
+{
+	if (CpuVU0 == &CpuMicroVU0) [[likely]]
+		PS4RunVu0(cycles);
+	else
+		CpuVU0->Execute(cycles);
+}
+#endif
+
 // VU0
 extern void vu0ResetRegs();
 extern void vu0ExecMicro(u32 addr);

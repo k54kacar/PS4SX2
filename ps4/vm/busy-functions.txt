@@ -39,7 +39,6 @@ _Z8VCALLMSRv
 _Z13mVUcleanUpVU0v
 _Z14vifCode_STMaskILi1EEiiPKj
 _Z13intcInterruptv
-_Z12vu0ExecMicroj
 _Z26hwRead32_page_0F_INTC_HACKj
 _ZN9VU_Thread12EndKickBatchEb
 _Z9vif1FLUSHv
@@ -70,7 +69,9 @@ _ZN5R590011Interpreter10OpcodeImpl4COP02EIEv
 _ZN15IPU_Fifo_Output4readEPvj
 _Z12vu1ExecMicroj
 _Z12cpuExceptionjj
+_Z9PS4RunVu0j
 _Z13_vu0WaitMicrov
+_Z12vu0ExecMicroj
 _ZN15IPU_Fifo_Output5writeEPKjj
 _Z8hwRead32ILj13EEjj
 _Z9ipuRead32j

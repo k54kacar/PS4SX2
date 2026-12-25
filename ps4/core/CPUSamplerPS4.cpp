@@ -14,6 +14,8 @@
 #include <pthread.h>
 #include <unistd.h>
 
+void PS4WriteBlockList(std::FILE* file); // pcsx2/x86/ix86-32/iR5900.cpp
+
 extern "C" char __text_start[]; // the start of the program's code (as in ps4/runtime/ps4_crashlog.cpp)
 
 namespace PS4CPUSampler
@@ -132,7 +134,13 @@ namespace PS4CPUSampler
 
 	void Stop()
 	{
-		if (s_run.exchange(false, std::memory_order_acq_rel))
-			pthread_join(s_sampler_thread, nullptr);
+		if (!s_run.exchange(false, std::memory_order_acq_rel))
+			return;
+		pthread_join(s_sampler_thread, nullptr);
+		if (std::FILE* const file = std::fopen("/data/PS4SX2/logs/cpu-blocks.txt", "wb"))
+		{
+			PS4WriteBlockList(file);
+			std::fclose(file);
+		}
 	}
 } // namespace PS4CPUSampler
