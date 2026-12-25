@@ -45,6 +45,8 @@
 
 #include "fmt/format.h"
 
+#include <bit>
+
 using namespace R5900;	// for R5900 disasm tools
 
 s32 EEsCycle;		// used to sync the IOP to the EE
@@ -441,16 +443,91 @@ static void PS4CountDueEvents()
 }
 #endif
 
+static __fi void SkipKnownWaitLoop()
+{
+	/* Ratchet & Clank SCES-50916 has a pure guest-side wait at 0x00118cc0:
+	 * lw v0,0(sp); beq v0,zero,loop. Fast-forward only while the flag is
+	 * zero; the next scheduled event still runs before checking it again. */
+	if (EmuConfig.Speedhacks.WaitLoop &&
+		(cpuRegs.pc == 0x00118cc0 || cpuRegs.pc == 0x00118cb0) &&
+		cpuRegs.GPR.r[2].UL[0] == 0 && cpuRegs.nextEventCycle > cpuRegs.cycle)
+	{
+		cpuRegs.cycle = cpuRegs.nextEventCycle;
+	}
+}
+
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) The cycle of the last whole event test: the emulator's limit (eeWaitCycles) counts from there. cpuRegs.lastEventCycle
+// also moves with a light one (below), for the INTC_STAT loop skip in HwRead.cpp.
+static u64 s_ps4_last_whole_test = 0;
+
+// The first moment something other than a pending DMA step (cpuRegs.interrupt) is due: the IOP, a counter, or the
+// emulator's own limit. As at the end of _cpuEventTest_Shared.
+static __fi s64 PS4NextOtherEvent()
+{
+	const int iop_delta = static_cast<s64>(psxRegs.iopNextEventCycle - psxRegs.cycle) * s_orbis_ratio;
+	s64 other = static_cast<s64>(EEoCycle) + iop_delta - EEsCycle;
+	other = std::min(other, static_cast<s64>(nextStartCounter) + nextDeltaCounter);
+	return std::min(other, static_cast<s64>(s_ps4_last_whole_test + eeWaitCycles));
+}
+
+// (AI-assisted) An event test for a DMA step alone. Games that send their graphics as many small packets while the EE
+// goes on computing come here for every step (24 The Game: 200,000 of 300,000 event tests a second), and each ran the
+// IOP, the counters and the VUs too, though none of them was due. When only DMA steps are due, do just those; the rest
+// waits for its own moment, at most as long as it does when there is no DMA. Anything pending that the whole test
+// looks at (an interrupt, a running VU0, the COP0 timer, an IOP request, an early request by someone else) goes to
+// the whole test. Needs proper testing on other games.
+static __fi bool PS4LightEventTest()
+{
+	if (!cpuRegs.interrupt || !PS4WaitSkip::s_on.light_events || iopEventAction || CHECK_INSTANTDMAHACK || !THREAD_VU1 || Cpu == &intCpu ||
+		s_orbis_ratio_psxclk != PSXCLK || PSXCLK != 36864000 || (VU0.VI[REG_VPU_STAT].UL & 1) || (cpuRegs.CP0.n.Status.val & 0x8000) ||
+		(psHu32(INTC_STAT) & psHu32(INTC_MASK)) || (psHu16(DMAC_STAT + 2) & psHu16(DMAC_STAT)) || (psHu16(DMAC_STAT) & 0x8000))
+		return false;
+
+	// Unsigned: a cycle count that went back (a loaded save state) is a whole test too.
+	const s64 other = PS4NextOtherEvent();
+	if (static_cast<s64>(cpuRegs.cycle) >= other || cpuRegs.cycle - s_ps4_last_whole_test >= eeWaitCycles)
+		return false;
+
+	// The moment of this event test must be one that a DMA step asked for, not an earlier one of someone else.
+	bool asked = false;
+	for (u32 rest = cpuRegs.interrupt; rest != 0 && !asked; rest &= rest - 1)
+	{
+		const u32 n = std::countr_zero(rest);
+		asked = cpuRegs.nextEventCycle == cpuRegs.sCycle[n] + static_cast<s64>(static_cast<s32>(cpuRegs.eCycle[n]));
+	}
+	if (!asked)
+		return false;
+
+	// eeEventTestIsActive stays false: what a step asks of the IOP is then an event request, as from EE code.
+	cpuRegs.nextEventCycle = static_cast<u64>(other);
+	cpuRegs.lastEventCycle = cpuRegs.cycle;
+	PS4WaitSkip::s_threads.Changed(); // a DMA transfer may write to the EE's memory
+	_cpuTestInterrupts();
+	if (VU0.VI[REG_VPU_STAT].UL & 1) // started by a step
+		CpuVU0->ExecuteBlock();
+	vu1Thread.Get_MTVUChanges();
+	++PS4WaitSkip::s_count.light_events;
+	return true;
+}
+#endif
+
 // Shared portion of the branch test, called from both the Interpreter
 // and the recompiler.  (moved here to help alleviate redundant code)
 __fi void _cpuEventTest_Shared()
 {
 #if defined(PCSX2_PS4_VM_BOOT)
-	PS4EEEventProfile::EventScope event_profile(&cpuRegs.pc);
 	if (PS4EEHotspots::enabled)
 		PS4EEHotspots::SampleEvent(cpuRegs.pc, cpuRegs.interrupt);
 	if (PS4EEEventProfile::s_sampling.enabled) [[unlikely]]
 		PS4CountDueEvents();
+	if (PS4LightEventTest())
+	{
+		SkipKnownWaitLoop();
+		return;
+	}
+	s_ps4_last_whole_test = cpuRegs.cycle;
+	PS4EEEventProfile::EventScope event_profile(&cpuRegs.pc);
 #endif
 	OrbisPrefetchEventLines(); // vk-285-98
 	eeEventTestIsActive = true;
@@ -601,15 +678,7 @@ __fi void _cpuEventTest_Shared()
 	// Apply vsync and other counter nextCycles
 	cpuSetNextEvent(nextStartCounter, nextDeltaCounter);
 
-	/* Ratchet & Clank SCES-50916 has a pure guest-side wait at 0x00118cc0:
-	 * lw v0,0(sp); beq v0,zero,loop. Fast-forward only while the flag is
-	 * zero; the next scheduled event still runs before checking it again. */
-	if (EmuConfig.Speedhacks.WaitLoop &&
-		(cpuRegs.pc == 0x00118cc0 || cpuRegs.pc == 0x00118cb0) &&
-		cpuRegs.GPR.r[2].UL[0] == 0 && cpuRegs.nextEventCycle > cpuRegs.cycle)
-	{
-		cpuRegs.cycle = cpuRegs.nextEventCycle;
-	}
+	SkipKnownWaitLoop();
 
 	eeEventTestIsActive = false;
 }
@@ -735,10 +804,7 @@ bool PS4RunVif1WhileWaiting(u64 latest)
 			break;
 
 		// The first moment something other than VIF1 is due: as at the end of _cpuEventTest_Shared, and in TESTINT.
-		const int iop_delta = static_cast<s64>(psxRegs.iopNextEventCycle - psxRegs.cycle) * s_orbis_ratio;
-		s64 other = static_cast<s64>(EEoCycle) + iop_delta - EEsCycle;
-		other = std::min(other, static_cast<s64>(nextStartCounter) + nextDeltaCounter);
-		other = std::min(other, static_cast<s64>(cpuRegs.lastEventCycle + eeWaitCycles));
+		s64 other = PS4NextOtherEvent();
 		for (u32 rest = cpuRegs.interrupt & ~vif1_bit, n = 0; rest != 0; rest >>= 1, n++)
 		{
 			if (rest & 1)

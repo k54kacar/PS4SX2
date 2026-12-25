@@ -603,10 +603,10 @@ void VMHostPoll()
 			const u64 tests = g_orbis_ee_evtests.load(std::memory_order_relaxed);
 			const PS4WaitSkip::Counters waits = std::exchange(PS4WaitSkip::s_count, PS4WaitSkip::Counters{});
 			const auto rate = [interval](std::uint64_t count) { return interval > 0.0 ? static_cast<double>(count) / interval : 0.0; };
-			ProbeLog("EE waiting per second: event_tests=%.0f status_skipped=%.0f status_kept=%.0f vif1_waits=%.0f vif1_steps=%.0f ipu_skips=%.0f ipu_mcycles=%.2f handovers=%.0f idle_skips=%.0f idle_mcycles=%.2f\n",
+			ProbeLog("EE waiting per second: event_tests=%.0f status_skipped=%.0f status_kept=%.0f vif1_waits=%.0f vif1_steps=%.0f ipu_skips=%.0f ipu_mcycles=%.2f handovers=%.0f idle_skips=%.0f idle_mcycles=%.2f light=%.0f\n",
 				rate(tests - std::exchange(s_last_tests, tests)), rate(waits.status_skips), rate(waits.status_kept),
 				rate(waits.vif1_waits), rate(waits.vif1_steps), rate(waits.ipu_skips), rate(waits.ipu_cycles) / 1e6,
-				rate(waits.yields), rate(waits.yield_skips), rate(waits.yield_cycles) / 1e6);
+				rate(waits.yields), rate(waits.yield_skips), rate(waits.yield_cycles) / 1e6, rate(waits.light_events));
 			static u64 s_last_packets[3] = {}; // passes, unpacks, kicks
 			u64 stats[8];
 			OrbisEEStats(stats);
@@ -1309,6 +1309,7 @@ static void* RunVM(void*)
 		g_orbis_vif_fast.store(on("/data/PS4SX2/vm-no-vif-fast") ? 1 : 0, std::memory_order_relaxed);
 		PS4WaitSkip::s_on.vif1_packets = on("/data/PS4SX2/vm-no-vif1-packets");
 		PS4WaitSkip::s_on.vu_entry_cache = on("/data/PS4SX2/vm-no-vu-entry-cache");
+		PS4WaitSkip::s_on.light_events = on("/data/PS4SX2/vm-no-light-events");
 		// The ring to the VU1 thread: 16 MB, so each lap writes memory that has left the caches long ago. To try a
 		// smaller one: a file vm-vu-ring-kb with the size in KB (256 to 16384); vm-ring-prefetch asks for its lines early.
 		unsigned ring_kb = 16384;
@@ -1334,6 +1335,7 @@ static void* RunVM(void*)
 			PS4WaitSkip::s_on.vif1_packets ? "on" : "off", static_cast<unsigned>(g_orbis_mtvu_ring_kb.load(std::memory_order_relaxed)),
 			g_orbis_pfw.load(std::memory_order_relaxed) ? "on" : "off");
 		ProbeLog("VU programs: vu_entry_cache=%s (disable with /data/PS4SX2/vm-no-vu-entry-cache)\n", PS4WaitSkip::s_on.vu_entry_cache ? "on" : "off");
+		ProbeLog("EE events: light_events=%s (disable with /data/PS4SX2/vm-no-light-events)\n", PS4WaitSkip::s_on.light_events ? "on" : "off");
 	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;
