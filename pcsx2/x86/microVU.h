@@ -98,6 +98,7 @@ struct microVU
 	alignas(16) u32 statFlag[4]; // 4 instances of status flag (backup for xgkick)
 	alignas(16) u32 macFlag [4]; // 4 instances of mac    flag (used in execution)
 	alignas(16) u32 clipFlag[4]; // 4 instances of clip   flag (used in execution)
+	alignas(16) u32 macResult[4][4]; // (AI-assisted) results whose mac flags are made later (microExitFlags)
 	alignas(16) u32 xmmCTemp[4];     // Backup used in mVUclamp2()
 	alignas(16) u32 xmmBackup[16][4]; // Backup for xmm0~xmm15
 
@@ -264,6 +265,8 @@ public:
 					if (linkI != fBlockList)
 					{
 						prevI->next = linkI->next;
+						if (linkI == fBlockEnd) // (AI-assisted) or the next new block cuts off all blocks behind this one, which are then made again
+							fBlockEnd = prevI;
 						linkI->next = fBlockList;
 						fBlockList = linkI;
 					}
@@ -278,9 +281,13 @@ public:
 			for (const microBlockLinkRef& ref : quickLookup)
 			{
 				// if we're using the flag hack, ignore the mac flags going in to the new block too if an exact match wasn't requested.
-				if (CHECK_VU_FLAGHACK || mVU.prog.cur->skipsStatus)
+				if (CHECK_VU_FLAGHACK)
 				{
 					if ((ref.quick & ~0x0C04) != (quick64 & ~0x0C04)) continue;
+				}
+				else if (mVU.prog.cur->skipsStatus) // (AI-assisted) only the order of the status flags does not matter
+				{
+					if ((ref.quick & ~0x0C00) != (quick64 & ~0x0C00)) continue;
 				}
 				else if (ref.quick != quick64) continue;
 

@@ -100,6 +100,73 @@ void sortFullFlag(int* fFlag, int* bFlag)
 	}
 }
 
+// (AI-assisted) What a jump to an unknown address has to find in order: all flags, except status flags that nothing in the
+// program memory reads.
+__fi u8 mVUallFlags(mV)
+{
+	return mVU.prog.cur->skipsStatus ? 6 : 7;
+}
+
+// (AI-assisted) The end of the first pass: can the two exits of this block get different flags? The mac flags of the last
+// calculations are then made on the exit that needs them. In a loop that ends in a jump to an unknown address that is once,
+// instead of every time round. With anything unusual at the end of the block both exits get all flags, as always.
+static void mVUcheckExits(mV)
+{
+	microExitFlags& exits = mVUexits;
+	if (!exits.on)
+		return;
+
+	exits.on = mVUinfo.isBdelay && mVUinfo.isEOB && !mVUlow.branch && mVUregs.needExactMatch == (exits.need[0] | exits.need[1]) &&
+			   !mVUregs.blockType && !mVUpBlock->pState.blockType && !noFlagOpts;
+	if (!exits.on)
+		return;
+
+	const u8 status = (exits.need[0] | exits.need[1]) & 1; // status flags are left as they were: both exits
+	exits.need[0] |= status;
+	exits.need[1] |= status;
+	exits.shared = exits.need[0] & exits.need[1];
+	exits.on = exits.need[0] != exits.need[1];
+
+	const int endPC = iPC;
+	for (u32 i = mVUcount; i > 0; i--)
+	{
+		// A block that makes clip flags sorts them for both exits. A loop would otherwise start with the newest one in
+		// another place every time, and get up to four translations.
+		if (cFLAG.doFlag)
+			exits.shared |= (exits.need[0] | exits.need[1]) & 4;
+		if (mVUup.tBit || mVUup.dBit) // the program can stop halfway
+			exits.on = false;
+		incPC2(-2);
+	}
+	iPC = endPC;
+	exits.macLater = exits.on && ((exits.need[0] ^ exits.need[1]) & 2) && !exits.readsMac;
+}
+
+// (AI-assisted) Makes the mac flags of which mVUupdateFlags only kept the result
+static void mVUmacFromResults(mV, const microExitFlags& exits)
+{
+	for (int i = 0; i < 4; i++)
+	{
+		const microExitFlags::Result& result = exits.result[i];
+		if (!result.saved)
+			continue;
+		xMOVAPS(xmmT1, ptr128[mVU.macResult[i]]);
+		if (result.flip)
+			xPSHUF.D(xmmT1, xmmT1, 0x1B); // Flip wzyx to xyzw
+		xMOVMSKPS(gprT1, xmmT1); // the signs
+		xXOR.PS(xmmT2, xmmT2);
+		xCMPEQ.PS(xmmT2, xmmT1);
+		xMOVMSKPS(gprT2, xmmT2); // which ones are zero
+		xAND(gprT1, result.mask);
+		xSHL(gprT1, 4);
+		xAND(gprT2, result.mask);
+		xOR(gprT1, gprT2);
+		if (result.shift)
+			xSHL(gprT1, result.shift);
+		mVUallocMFLAGb(mVU, gprT1, i);
+	}
+}
+
 #define sFlagCond (sFLAG.doFlag || mVUlow.isFSSET || mVUinfo.doDivFlag)
 #define sHackCond (mVUsFlagHack && !sFLAG.doNonSticky)
 
@@ -109,6 +176,7 @@ __fi void mVUsetFlags(mV, microFlagCycles& mFC)
 	int endPC = iPC;
 	u32 aCount = 0; // Amount of instructions needed to get valid mac flag instances for block linking
 	//bool writeProtect = false;
+	mVUcheckExits(mVU);
 
 	// Ensure last ~4+ instructions update mac/status flags (if next block's first 4 instructions will read them)
 	for (int i = mVUcount; i > 0; i--, aCount++)
@@ -118,6 +186,7 @@ __fi void mVUsetFlags(mV, microFlagCycles& mFC)
 
 			if (__Mac)
 			{
+				mVUinfo.macLater = mVUexits.macLater;
 				mFLAG.doFlag = true;
 				//writeProtect = true;
 			}
@@ -242,6 +311,11 @@ __fi void mVUsetFlags(mV, microFlagCycles& mFC)
 	mVUregs.flagInfo |= ((__Status) ? 0 : (xS << 2));
 	mVUregs.flagInfo |= /*((__Mac||1) ? 0 :*/ (xM << 4)/*)*/; //TODO: Optimise this? Might help with number of blocks.
 	mVUregs.flagInfo |= ((__Clip)   ? 0 : (xC << 6));
+	for (int exit = 0; exit < 2; exit++)
+	{
+		const u8 sorted = mVUexits.need[exit] | mVUexits.shared;
+		mVUexits.flagInfo[exit] = ((sorted & 1) ? 0 : (xS << 2)) | (xM << 4) | ((sorted & 4) ? 0 : (xC << 6));
+	}
 	iPC = endPC;
 }
 
@@ -348,7 +422,7 @@ __fi void mVUsetupFlags(mV, microFlagCycles& mFC)
 		else if (branch == 5) /*JR/JARL*/ \
 		{ \
 			if (sCount + found < 4) \
-				mVUregs.needExactMatch |= 7; \
+				mVUregs.needExactMatch |= mVUallFlags(mVU); \
 			break; \
 		} \
 		else /*E-Bit End*/ \
@@ -362,7 +436,10 @@ void _mVUflagPass(mV, u32 startPC, u32 sCount, u32 found, std::vector<u32>& v)
 	for (u32 i = 0; i < v.size(); i++)
 	{
 		if (v[i] == startPC)
+		{
+			mVUexits.unsure = true; // (AI-assisted) the first visit may have looked less far
 			return; // Prevent infinite recursion
+		}
 	}
 	v.push_back(startPC);
 
@@ -378,6 +455,8 @@ void _mVUflagPass(mV, u32 startPC, u32 sCount, u32 found, std::vector<u32>& v)
 		mVUopU(mVU, 3);
 		found |= (mVUregs.needExactMatch & 8) >> 3;
 		mVUregs.needExactMatch &= 7;
+		if (curI & (_Ebit_ | _Tbit_))
+			mVUexits.unsure = true; // (AI-assisted) the program can go on or start again with these flags
 		if (curI & _Ebit_)
 		{
 			branch = 1;
@@ -432,6 +511,8 @@ void mVUflagPass(mV, u32 startPC, u32 sCount = 0, u32 found = 0)
 // Checks if the first ~4 instructions of a block will read flags
 void mVUsetFlagInfo(mV)
 {
+	const bool plain = isVU1 && !mVUregs.needExactMatch && !isBadOrEvil && !(mVUup.eBit || mVUup.tBit || mVUup.dBit || mVUup.mBit);
+	mVUexits.on = false;
 	if (noFlagOpts)
 	{
 		mVUregs.needExactMatch = 0x7;
@@ -449,14 +530,25 @@ void mVUsetFlagInfo(mV)
 	else if (mVUbranch <= 8) // Conditional Branch
 	{
 		incPC(-1); // Branch Taken
+		mVUexits.unsure = false;
 		mVUflagPass(mVU, branchAddr(mVU));
 		int backupFlagInfo = mVUregs.needExactMatch;
 		mVUregs.needExactMatch = 0;
+		[[maybe_unused]] const bool unsureTaken = mVUexits.unsure;
+		mVUexits.unsure = false;
 
 		incPC(4); // Branch Not Taken
 		mVUflagPass(mVU, xPC);
 		incPC(-3);
 
+#if defined(PCSX2_PS4_VM_BOOT)
+		// With the speedhack, a block that needs no flags is found without looking at the order of the status flags: only for
+		// programs that never read those, or their sticky bits could be others than before.
+		mVUexits.on = plain && PS4VuFlags::s_exits && (mVU.prog.cur->skipsStatus || !CHECK_VU_FLAGHACK);
+		const u8 all = (mVUregs.needExactMatch | backupFlagInfo) & 0x7; // not sure what an exit needs: the flags of both, as always
+		mVUexits.need[0] = mVUexits.unsure ? all : (mVUregs.needExactMatch & 0x7);
+		mVUexits.need[1] = unsureTaken ? all : (backupFlagInfo & 0x7);
+#endif
 		mVUregs.needExactMatch |= backupFlagInfo;
 		mVUregs.needExactMatch &= 0x7;
 	}
@@ -464,7 +556,7 @@ void mVUsetFlagInfo(mV)
 	{
 		if (!doConstProp || !mVUlow.constJump.isValid)
 		{
-			mVUregs.needExactMatch |= 0x7;
+			mVUregs.needExactMatch |= mVUallFlags(mVU);
 		}
 		else
 		{

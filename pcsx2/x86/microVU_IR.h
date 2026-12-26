@@ -168,6 +168,7 @@ struct microOp
 	bool swapOps;        // Run Lower Instruction before Upper Instruction
 	bool backupVF;       // Backup mVUlow.VF_write.reg, and restore it before the Upper Instruction is called
 	bool doXGKICK;       // Do XGKICK transfer on this instruction
+	bool macLater;       // (AI-assisted) The mac flags of this instruction are only calculated on the exit that needs them (microExitFlags)
 	u32  XGKICKPC;       // The PC in which the XGKick has taken place, so if we break early (before it) we don run it.
 	bool doDivFlag;      // Transfer Div flag to Status Flag on this instruction
 	int  readQ;          // Q instance for reading
@@ -179,6 +180,26 @@ struct microOp
 	microFlagInst cFlag; // Clip   Flag Instance Info
 	microUpperOp  uOp;   // Upper Op Info
 	microLowerOp  lOp;   // Lower Op Info
+};
+
+// (AI-assisted) A conditional branch of VU1 whose two exits need different flags, see VuFlagUsePS4.h
+struct microExitFlags
+{
+	struct Result
+	{
+		bool saved; // microVU::macResult holds the result that this instance of the mac flags has to be made from
+		bool flip;  // wzyx has to become xyzw first (not for a single value)
+		u8   mask;  // the parts that were calculated
+		u8   shift; // the place of a single value
+	};
+	bool on;          // each exit gets only the flags it needs (condBranchExits)
+	bool macLater;    // the last mac flags of the block are made on the exit that needs them
+	bool readsMac;    // this block has an instruction that reads the mac flags
+	bool unsure;      // the look ahead (mVUflagPass) stopped before it had seen everything
+	u8   shared;      // needExactMatch bits that are put in order before the branch, for both exits
+	u8   need[2];     // needExactMatch of the block behind the exit: [0] = branch not taken, [1] = taken
+	u8   flagInfo[2]; // and its flagInfo
+	Result result[4]; // for each instance of the mac flags
 };
 
 template <u32 pSize>
@@ -195,6 +216,7 @@ struct microIR
 	u32 curPC;     // Current PC
 	u32 startPC;   // Start PC for Cur Block
 	u32 sFlagHack; // Optimize out all Status flag updates if microProgram doesn't use Status flags
+	microExitFlags exitFlags; // (AI-assisted) for the branch at the end of the current block
 };
 
 //------------------------------------------------------------------

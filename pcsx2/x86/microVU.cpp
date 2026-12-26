@@ -266,7 +266,7 @@ __fi bool mVUcmpProg(microVU& mVU, microProgram& prog)
 static bool mVUskipsStatus(microVU& mVU)
 {
 #if defined(PCSX2_PS4_VM_BOOT)
-	if (!mVU.index || !PS4VuFlags::s_on || CHECK_VU_FLAGHACK)
+	if (!mVU.index || !PS4VuFlags::s_on)
 		return false;
 	if (mVU.prog.statusUse == PS4VuFlags::Unknown)
 	{

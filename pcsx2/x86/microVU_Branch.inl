@@ -407,8 +407,77 @@ void normBranch(mV, microFlagCycles& mFC)
 	normBranchCompile(mVU, branchAddr(mVU));
 }
 
+// (AI-assisted) A conditional branch whose exits need different flags: what only one of them needs is done behind the branch
+static void condBranchExits(mV, microFlagCycles& mFC, int JMPcc)
+{
+	const microExitFlags exits = mVUexits; // translating the block behind the first exit overwrites these
+	const u8 own[2] = {static_cast<u8>(exits.need[0] & ~exits.shared), static_cast<u8>(exits.need[1] & ~exits.shared)};
+	const u32 taken = branchAddr(mVU);
+	incPC(4);
+	const u32 other = xPC;
+	incPC(-4);
+
+	mVUregs.needExactMatch = exits.shared;
+	mVUsetupBranch(mVU, mFC);
+	microRegInfo end;
+	memcpy(&end, &mVUregs, sizeof(microRegInfo));
+
+	const auto prepare = [&](int exit) {
+		memcpy(&mVUregs, &end, sizeof(microRegInfo));
+		mVUregs.needExactMatch = own[exit];
+		if (exits.macLater && (own[exit] & 2))
+			mVUmacFromResults(mVU, exits);
+		mVUsetupFlags(mVU, mFC);
+		mVUregs.needExactMatch = exits.need[exit];
+		mVUregs.flagInfo = exits.flagInfo[exit];
+	};
+
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4VuFlags::s_branches.fetch_add(1, std::memory_order_relaxed);
+	PS4VuFlags::s_later.fetch_add(exits.macLater, std::memory_order_relaxed);
+#endif
+	xCMP(ptr16[&mVU.branch], 0);
+
+	if (!own[0])
+	{
+		prepare(0); // writes nothing
+		blockCreate(other / 8);
+		if (microBlock* block = mVUblocks[other / 8]->search(mVU, (microRegInfo*)&mVUregs)) // Branch non-taken has already been compiled
+		{
+			xJcc(xInvertCond((JccComparisonType)JMPcc), block->x86ptrStart);
+			prepare(1);
+			normBranchCompile(mVU, taken);
+			return;
+		}
+	}
+
+	s32* ajmp = xJcc32((JccComparisonType)JMPcc);
+	prepare(0);
+	normBranchCompile(mVU, other); // can modify iPC, mVUpBlock and mVUregs
+
+	uptr jumpAddr = (uptr)x86Ptr;
+	prepare(1);
+	if (own[1])
+	{
+		normBranchCompile(mVU, taken);
+	}
+	else // nothing to do on the way: jump straight to the block
+	{
+		microRegInfo state;
+		memcpy(&state, &mVUregs, sizeof(microRegInfo));
+		jumpAddr = (uptr)mVUblockFetch(mVU, taken, (uptr)&state);
+	}
+	*ajmp = (jumpAddr - ((uptr)ajmp + 4));
+}
+
 void condBranch(mV, microFlagCycles& mFC, int JMPcc)
 {
+	if (mVUexits.on)
+	{
+		condBranchExits(mVU, mFC, JMPcc);
+		return;
+	}
+
 	mVUsetupBranch(mVU, mFC);
 
 	if (mVUup.tBit)

@@ -647,8 +647,9 @@ static __noinline void HostPollNow()
 			ProbeLog("Turns per second: vu0_starts=%.0f vu0_at_once=%.0f vu0_runs=%.0f iop_turns=%.0f iop_idle=%.0f\n",
 				rate(waits.vu0_starts), rate(waits.vu0_at_once), rate(waits.vu0_runs), rate(waits.iop_turns), rate(waits.iop_idle_turns));
 			if (const u32 programs = PS4VuFlags::s_programs.load(std::memory_order_relaxed))
-				ProbeLog("VU1 programs so far: made=%u without_status_flags=%u memory_looks=%u\n", programs,
-					PS4VuFlags::s_without.load(std::memory_order_relaxed), PS4VuFlags::s_scans.load(std::memory_order_relaxed));
+				ProbeLog("VU1 programs so far: made=%u without_status_flags=%u memory_looks=%u own_exits=%u mac_on_exit=%u\n", programs,
+					PS4VuFlags::s_without.load(std::memory_order_relaxed), PS4VuFlags::s_scans.load(std::memory_order_relaxed),
+					PS4VuFlags::s_branches.load(std::memory_order_relaxed), PS4VuFlags::s_later.load(std::memory_order_relaxed));
 			if (PS4WaitSkip::s_on.call_returns)
 			{
 				u32 misses = 0, forgotten = 0;
@@ -1417,7 +1418,8 @@ static void* RunVM(void*)
 		PS4WaitSkip::s_on.vu1_reg_reads = on("/data/PS4SX2/vm-no-vu1-reg-reads");
 		PS4LateReadBack::s_on = on("/data/PS4SX2/vm-no-late-read-back");
 		PS4VuFlags::s_on = on("/data/PS4SX2/vm-no-flag-check");
-		PS4VuFlags::s_scans = PS4VuFlags::s_programs = PS4VuFlags::s_without = 0;
+		PS4VuFlags::s_exits = on("/data/PS4SX2/vm-no-exit-flags");
+		PS4VuFlags::s_scans = PS4VuFlags::s_programs = PS4VuFlags::s_without = PS4VuFlags::s_branches = PS4VuFlags::s_later = 0;
 		// The ring to the VU1 thread: 16 MB, so each lap writes memory that has left the caches long ago. To try a
 		// smaller one: a file vm-vu-ring-kb with the size in KB (256 to 16384); vm-ring-prefetch asks for its lines early.
 		unsigned ring_kb = 16384;
@@ -1450,6 +1452,7 @@ static void* RunVM(void*)
 		ProbeLog("VU1 registers: vu1_reg_reads=%s (disable with /data/PS4SX2/vm-no-vu1-reg-reads)\n", PS4WaitSkip::s_on.vu1_reg_reads ? "on" : "off");
 		ProbeLog("Small pictures read back: late_read_back=%s (disable with /data/PS4SX2/vm-no-late-read-back)\n", PS4LateReadBack::s_on ? "on" : "off");
 		ProbeLog("VU1 status flags: only_when_read=%s (disable with /data/PS4SX2/vm-no-flag-check)\n", PS4VuFlags::s_on ? "on" : "off");
+		ProbeLog("VU1 flags per exit: only_where_needed=%s (disable with /data/PS4SX2/vm-no-exit-flags)\n", PS4VuFlags::s_exits ? "on" : "off");
 	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;

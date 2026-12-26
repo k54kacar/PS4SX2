@@ -35,6 +35,21 @@ static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = xEmptyReg, c
 	if (!sFLAG.doFlag && !mFLAG.doFlag)
 		return;
 
+	if (mVUinfo.macLater)
+	{
+		// (AI-assisted) Only one exit of this block needs these mac flags: keep the result, that exit does the rest (mVUmacFromResults)
+		microExitFlags::Result& result = mVUexits.result[mFLAG.write];
+		result.saved = !sFLAG.doFlag;
+		if (result.saved)
+		{
+			result.flip = !(_XYZW_SS && modXYZW);
+			result.mask = AND_XYZW;
+			result.shift = _W ? 0 : ADD_XYZW;
+			xMOVAPS(ptr128[mVU.macResult[mFLAG.write]], reg);
+			return;
+		}
+	}
+
 	const xmm& regT1 = regT1b ? mVU.regAlloc->allocReg() : regT1in;
 
 	xmm regT2 = reg;

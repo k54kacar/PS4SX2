@@ -426,6 +426,7 @@ __ri void mVUanalyzeFSSET(mV)
 __ri void mVUanalyzeMflag(mV, int Is, int It)
 {
 	mVUlow.readFlags = true;
+	mVUexits.readsMac = true;
 	analyzeVIreg1(mVU, Is, mVUlow.VI_read[0]);
 	analyzeVIreg2(mVU, It, mVUlow.VI_write, 1);
 	if (!It)
