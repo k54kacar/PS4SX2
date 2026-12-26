@@ -234,10 +234,24 @@ static void mVUGenerateWaitMTVU(mV)
 		xMOV(gprT2, gprT1); // free until after the call, see above
 		xNOT(gprT2);
 		xTEST(gprT2, 0x3c);
-		xForwardJNZ8 wait;
+		xForwardJNZ8 changes;
 		xADD(ptr64[&PS4WaitSkip::s_count.vu1_reg_reads], 1);
 		xRET();
-		wait.SetTarget();
+		changes.SetTarget();
+		// VU1's registers are at 0x400 to 0x43f (from the other side: -0x400 to -0x3c1). Any other address with bit 10
+		// is no register: the same program of 24 loads the bones of the next point ahead, and after the last point of a
+		// list it takes the name of the next part of the file ("RGN0", 0x4752) for a bone. Nothing uses that value.
+		// It still comes from the same place as before, only without the wait.
+		xMOV(gprT2, gprT1);
+		xAND(gprT2, 0xffc0);
+		xCMP(gprT2, 0x0400);
+		xForwardJE8 real;
+		xCMP(gprT2, 0xfc00);
+		xForwardJE8 real_too;
+		xADD(ptr64[&PS4WaitSkip::s_count.vu1_no_reg_reads], 1);
+		xRET();
+		real.SetTarget();
+		real_too.SetTarget();
 		xMOVZX(gprT1, gprT1b); // the bits above are not used after the call either
 		xOR(gprT1, 0x10000); // a read, for the log
 		xJMP((void*)mVU.waitMTVU);

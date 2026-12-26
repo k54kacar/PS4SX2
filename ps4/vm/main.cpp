@@ -671,7 +671,7 @@ static __noinline void HostPollNow()
 				ProbeLog("EE waits for VU1: ms_per_s by caller%s\n", places.c_str());
 			}
 			// VU0 programs that use VU1's registers: reads that need no wait, and the waits by address (400-41f VF, 420-43f VI).
-			if (std::string registers; waits.vu1_reg_reads != 0 || PS4EEWait::s_vu1_registers[0].count != 0)
+			if (std::string registers; waits.vu1_reg_reads + waits.vu1_no_reg_reads != 0 || PS4EEWait::s_vu1_registers[0].count != 0)
 			{
 				for (PS4EEWait::Register& entry : PS4EEWait::s_vu1_registers)
 				{
@@ -679,7 +679,7 @@ static __noinline void HostPollNow()
 						registers += fmt::format(" {}{:04x}={:.0f}/{:.1f}ms", (entry.key >> 16) ? "read_" : "write_", entry.key & 0xffff, rate(entry.count), rate(entry.ticks) / 1.6e6);
 					entry = {};
 				}
-				ProbeLog("VU0 uses VU1 registers per second: no_wait=%.0f waits:%s\n", rate(waits.vu1_reg_reads), registers.empty() ? " none" : registers.c_str());
+				ProbeLog("VU0 uses VU1 registers per second: no_wait=%.0f no_register=%.0f waits:%s\n", rate(waits.vu1_reg_reads), rate(waits.vu1_no_reg_reads), registers.empty() ? " none" : registers.c_str());
 			}
 			// The waits for the GS thread by the code that asked for them, and the pictures that the game reads back.
 			if (PS4EEWait::s_gs_places[0].address)
