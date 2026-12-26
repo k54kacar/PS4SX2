@@ -32,8 +32,8 @@ namespace PS4CPUSampler
 		constexpr u32 RIP_OFFSET = 0x40 + 0xa0; // in the PS4's signal context, as in ps4/vm/PlatformVM.cpp
 		constexpr int SIGNAL = 27, FLAGS = 0x40 | 0x02; // SIGPROF, SA_SIGINFO | SA_RESTART, as the PS4's kernel numbers them
 
-		pthread_t s_thread; // the one that is sampled: EE, or VU1 with vm-profile-vu1
-		bool s_vu1 = false;
+		pthread_t s_thread; // the one that is sampled: EE, VU1 with vm-profile-vu1, or GS with vm-profile-gs-code
+		bool s_vu1 = false, s_gs = false;
 		pthread_t s_sampler_thread;
 		std::atomic<bool> s_run{false};
 		std::atomic<u32> s_count{0};
@@ -190,7 +190,8 @@ namespace PS4CPUSampler
 		void* const gs = MTGS::GetThreadHandle();
 		void* const vu1 = vu1Thread.GetThreadHandle();
 		s_vu1 = vu1 != nullptr && access("/data/PS4SX2/vm-profile-vu1", F_OK) == 0;
-		if (!s_vu1 && access("/data/PS4SX2/vm-profile-cpu", F_OK) != 0)
+		s_gs = !s_vu1 && gs != nullptr && access("/data/PS4SX2/vm-profile-gs-code", F_OK) == 0;
+		if (!s_vu1 && !s_gs && access("/data/PS4SX2/vm-profile-cpu", F_OK) != 0)
 			return;
 		if (!s_memory)
 			s_memory = new (std::nothrow) Buffers;
@@ -211,7 +212,7 @@ namespace PS4CPUSampler
 		sigemptyset(&action.sa_mask);
 		action.sa_flags = FLAGS;
 		action.sa_sigaction = Handler;
-		s_thread = s_vu1 ? reinterpret_cast<pthread_t>(vu1) : pthread_self();
+		s_thread = s_vu1 ? reinterpret_cast<pthread_t>(vu1) : s_gs ? reinterpret_cast<pthread_t>(gs) : pthread_self();
 		s_count.store(0, std::memory_order_release);
 		remove("/data/PS4SX2/logs/gs-freezes.txt");
 		s_have_places = gs != nullptr && vu1 != nullptr;
@@ -237,6 +238,8 @@ namespace PS4CPUSampler
 		if (!s_run.exchange(false, std::memory_order_acq_rel))
 			return;
 		pthread_join(s_sampler_thread, nullptr);
+		if (s_gs)
+			return; // no translated code there
 		if (s_vu1)
 		{
 			vu1Thread.WaitVU(); // nothing may be translated during the dump

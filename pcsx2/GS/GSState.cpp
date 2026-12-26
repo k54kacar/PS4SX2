@@ -12,6 +12,10 @@
 #include "common/Path.h"
 #include "common/StringUtil.h"
 
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/StripKickPS4.h"
+#endif
+
 #include <algorithm>
 #include <cfloat>
 #include <fstream>
@@ -1485,6 +1489,43 @@ void GSState::GIFPackedRegHandlerNOP(const GIFPackedReg* RESTRICT r)
 {
 }
 
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) Whether PS4KickStrip can take this many vertices: nothing that VertexKick has to look at can happen among them.
+template <bool auto_flush>
+__forceinline bool GSState::PS4CanKickStrip(u32 vertices) const
+{
+	const GSVector4i& cull = m_context->scissor.cull;
+	return PS4StripKick::s_on && m_vertex->tail - m_vertex->head <= 2 &&
+		m_vertex->tail + vertices < std::min<u32>(m_max_vertex_count, std::numeric_limits<u16>::max() - 3) && // no GrowVertexBuffer or Flush(VERTEXCOUNT)
+		(!auto_flush || !PRIM->TME || GSConfig.UserHacks_AutoFlush == GSHWAutoFlushLevel::SpritesOnly) && // HandleAutoFlush does nothing
+		!PRIM->AA1 && !m_scissor_invalid && cull.x < cull.z && cull.y < cull.w && !GSConfig.UserHacks_DrawBuffering &&
+		GSConfig.UserHacks_Limit24BitDepth == GSLimit24BitDepth::Disabled;
+}
+
+template <bool fog>
+void GSState::PS4KickStrip(const GIFPackedReg* RESTRICT r, const GIFPackedReg* RESTRICT r_end)
+{
+	GSVertexBuff& vertex = *m_vertex;
+	GSIndexBuff& index = *m_index;
+	PS4StripKick::Buffers b = {vertex.buff, index.buff, vertex.xy, vertex.head, vertex.tail, vertex.next, vertex.xy_tail, index.tail, temp_draw_rect};
+	const GSVector4i uv_fog = GSVector4i::zero().upl64(GSVector4i::loadl(&m_v.UV));
+	GSVector4i last[2];
+	if (m_nativeres)
+		PS4StripKick::Run<fog, true>(b, r, r_end, m_xyof, m_context->scissor.cull, m_context->scissor.in, uv_fog, last);
+	else
+		PS4StripKick::Run<fog, false>(b, r, r_end, m_xyof, m_context->scissor.cull, m_context->scissor.in, uv_fog, last);
+	vertex.head = b.head;
+	vertex.tail = b.tail;
+	vertex.next = b.next;
+	vertex.xy_tail = b.xy_tail;
+	index.tail = b.index_tail;
+	temp_draw_rect = b.rect;
+	m_v.m[0] = last[0];
+	m_v.m[1] = last[1];
+	PS4StripKick::Count(PS4StripKick::s_vertices, static_cast<u32>(r_end - r) / 3);
+}
+#endif
+
 template <u32 prim, bool auto_flush>
 void GSState::GIFPackedRegHandlerSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u32 size)
 {
@@ -1494,8 +1535,22 @@ void GSState::GIFPackedRegHandlerSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u3
 
 	const GIFPackedReg* RESTRICT r_end = r + size;
 
+#if defined(PCSX2_PS4_VM_BOOT)
+	// (AI-assisted) The first triangle of a draw goes the usual way, the rest of the packet at once.
+	const bool strip = prim == GS_TRIANGLESTRIP && PS4CanKickStrip<auto_flush>(size / 3);
+	PS4StripKick::Count(PS4StripKick::s_all, size / 3);
+#endif
+
 	while (r < r_end)
 	{
+#if defined(PCSX2_PS4_VM_BOOT)
+		if (strip && m_index->tail != 0)
+		{
+			PS4KickStrip<true>(r, r_end);
+			r = r_end;
+			break;
+		}
+#endif
 		const GSVector4i st = GSVector4i::loadl(&r[0].U64[0]);
 		GSVector4i q = GSVector4i::loadl(&r[0].U64[1]);
 		const GSVector4i rgba = (GSVector4i::load<false>(&r[1]) & GSVector4i::x000000ff()).ps32().pu16();
@@ -1528,8 +1583,22 @@ void GSState::GIFPackedRegHandlerSTQRGBAXYZ2(const GIFPackedReg* RESTRICT r, u32
 
 	const GIFPackedReg* RESTRICT r_end = r + size;
 
+#if defined(PCSX2_PS4_VM_BOOT)
+	// (AI-assisted) The first triangle of a draw goes the usual way, the rest of the packet at once.
+	const bool strip = prim == GS_TRIANGLESTRIP && PS4CanKickStrip<auto_flush>(size / 3);
+	PS4StripKick::Count(PS4StripKick::s_all, size / 3);
+#endif
+
 	while (r < r_end)
 	{
+#if defined(PCSX2_PS4_VM_BOOT)
+		if (strip && m_index->tail != 0)
+		{
+			PS4KickStrip<false>(r, r_end);
+			r = r_end;
+			break;
+		}
+#endif
 		const GSVector4i st = GSVector4i::loadl(&r[0].U64[0]);
 		GSVector4i q = GSVector4i::loadl(&r[0].U64[1]);
 		const GSVector4i rgba = (GSVector4i::load<false>(&r[1]) & GSVector4i::x000000ff()).ps32().pu16();

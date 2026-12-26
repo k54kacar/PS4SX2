@@ -34,7 +34,9 @@
 #include "ps4/core/ProbeLoggerPS4.h"
 #include "ps4/core/TelemetryPS4.h"
 #include "ps4/core/LateReadBackPS4.h"
+#include "ps4/core/GSClearPS4.h"
 #include "ps4/core/MacroFlagsPS4.h"
+#include "ps4/core/StripKickPS4.h"
 #include "ps4/core/VuBlocksPS4.h"
 #include "ps4/core/VuCalcPS4.h"
 #include "ps4/core/VuFlagUsePS4.h"
@@ -658,6 +660,14 @@ static __noinline void HostPollNow()
 			if (PS4MacroFlags::s_on)
 				ProbeLog("EE calculations so far: with_flags=%u without_flags=%u all_needed_by=%08x\n", PS4MacroFlags::s_made.load(std::memory_order_relaxed),
 					PS4MacroFlags::s_left_out.load(std::memory_order_relaxed), PS4MacroFlags::s_reader.load(std::memory_order_relaxed));
+			{
+				static u64 last_strips = 0, last_all = 0; // (AI-assisted) see ps4/core/StripKickPS4.h
+				const u64 strips = PS4StripKick::s_vertices.load(std::memory_order_relaxed), all = PS4StripKick::s_all.load(std::memory_order_relaxed);
+				ProbeLog("GS vertices since the last line: in_strips=%llu one_by_one=%llu\n", static_cast<unsigned long long>(strips - last_strips),
+					static_cast<unsigned long long>((all - last_all) - (strips - last_strips)));
+				last_strips = strips;
+				last_all = all;
+			}
 			if (PS4WaitSkip::s_on.call_returns)
 			{
 				u32 misses = 0, forgotten = 0;
@@ -1437,6 +1447,9 @@ static void* RunVM(void*)
 		PS4VuCalc::s_on.copy_fold = on("/data/PS4SX2/vm-no-vu-copy-fold");
 		PS4VuCalc::s_on.short_tests = on("/data/PS4SX2/vm-no-vu-short-tests");
 		PS4MacroFlags::Start(on("/data/PS4SX2/vm-no-macro-flag-check"));
+		PS4StripKick::s_on = on("/data/PS4SX2/vm-no-gs-strips");
+		PS4GSClear::s_way = !on("/data/PS4SX2/vm-gs-clear-look") ? PS4GSClear::Way::Look :
+			on("/data/PS4SX2/vm-no-gs-stream-clears") ? PS4GSClear::Way::Stream : PS4GSClear::Way::Usual;
 		PS4VuFlags::s_scans = PS4VuFlags::s_programs = PS4VuFlags::s_without = PS4VuFlags::s_branches = PS4VuFlags::s_later = 0;
 		// The ring to the VU1 thread: 16 MB, so each lap writes memory that has left the caches long ago. To try a
 		// smaller one: a file vm-vu-ring-kb with the size in KB (256 to 16384); vm-ring-prefetch asks for its lines early.
@@ -1478,6 +1491,8 @@ static void* RunVM(void*)
 			PS4VuCalc::s_on.min_max ? "on" : "off", PS4VuCalc::s_on.mem_base ? "on" : "off", PS4VuCalc::s_on.copy_fold ? "on" : "off",
 			PS4VuCalc::s_on.short_tests ? "on" : "off");
 		ProbeLog("VU0 flags of EE calculations: ee_flags_when_read=%s (disable with /data/PS4SX2/vm-no-macro-flag-check)\n", PS4MacroFlags::s_on ? "on" : "off");
+		ProbeLog("GS thread: gs_strips=%s gs_stream_clears=%s gs_clear_look=%s (disable with /data/PS4SX2/vm-no-gs-strips, vm-no-gs-stream-clears; vm-gs-clear-look to try)\n",
+			PS4StripKick::s_on ? "on" : "off", PS4GSClear::s_way != PS4GSClear::Way::Usual ? "on" : "off", PS4GSClear::s_way == PS4GSClear::Way::Look ? "on" : "off");
 	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;

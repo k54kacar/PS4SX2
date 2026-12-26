@@ -10,6 +10,8 @@
 // With the marker vm-profile-vu1 instead, the same for the VU1 thread. When the game ends, vu1dump-<n>.bin in the same
 // folder gets the VU1 programs and their translated code (OrbisVU1Dump, microVU.cpp).
 //
+// With the marker vm-profile-gs-code instead, the same for the GS thread, which makes the picture (only cpu-samples.txt).
+//
 // Freezes: when the EE thread has waited 20 ms for the GS thread, gs-freezes.txt gets every 4 ms where the GS and VU1
 // threads are and which of the program's functions are on their stacks.
 #pragma once

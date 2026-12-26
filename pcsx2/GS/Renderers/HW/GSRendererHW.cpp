@@ -8,6 +8,9 @@
 #include "GS/GSGL.h"
 #include "GS/GSPerfMon.h"
 #include "ps4/core/GSProfilePS4.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/GSClearPS4.h"
+#endif
 #include "GS/GSUtil.h"
 #include "Host.h"
 #include "common/Console.h"
@@ -10619,6 +10622,9 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 	// If the draw area is greater than the FBW.. I don't want to deal with that here..
 
 	const u32 fbw = m_cached_ctx.FRAME.FBW;
+#if defined(PCSX2_PS4_VM_BOOT)
+	const bool ps4_fill = PS4GSClear::s_way != PS4GSClear::Way::Usual, ps4_look = PS4GSClear::s_way == PS4GSClear::Way::Look; // (AI-assisted)
+#endif
 	const u32 pages_wide = r.z / 64u;
 	const GSVector2i& pgs = GSLocalMemory::m_psm[psm].pgs;
 	if (left == 0 && top == 0 && (right & (pgs.x - 1)) == 0 && pages_wide <= fbw)
@@ -10637,6 +10643,13 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 				current_page &= (GS_MAX_PAGES - 1);
 				GSVector4i* ptr = reinterpret_cast<GSVector4i*>(m_mem.vm8() + current_page * GS_PAGE_SIZE);
 				GSVector4i* const ptr_end = ptr + iterations_per_page;
+#if defined(PCSX2_PS4_VM_BOOT)
+				if (ps4_fill)
+				{
+					PS4GSClear::Fill(ptr, ptr_end, vcolor, mask, drawing_mask != 0, ps4_look);
+					continue;
+				}
+#endif
 				if (drawing_mask)
 				{
 					while (ptr != ptr_end)
@@ -10663,6 +10676,13 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 				current_page &= (GS_MAX_PAGES - 1);
 				GSVector4i* ptr = reinterpret_cast<GSVector4i*>(m_mem.vm8() + current_page * GS_PAGE_SIZE);
 				GSVector4i* const ptr_end = ptr + iterations_per_page;
+#if defined(PCSX2_PS4_VM_BOOT)
+				if (ps4_fill)
+				{
+					PS4GSClear::Fill(ptr, ptr_end, vcolor, mask, true, ps4_look);
+					continue;
+				}
+#endif
 				while (ptr != ptr_end)
 				{
 					*ptr = (*ptr & mask) | vcolor;
@@ -10685,6 +10705,13 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 				current_page &= (GS_MAX_PAGES - 1);
 				GSVector4i* ptr = reinterpret_cast<GSVector4i*>(m_mem.vm8() + current_page * GS_PAGE_SIZE);
 				GSVector4i* const ptr_end = ptr + iterations_per_page;
+#if defined(PCSX2_PS4_VM_BOOT)
+				if (ps4_fill)
+				{
+					PS4GSClear::Fill(ptr, ptr_end, vcolor, mask, converted_mask != 0, ps4_look);
+					continue;
+				}
+#endif
 				if (converted_mask)
 				{
 					while (ptr != ptr_end)
@@ -10701,6 +10728,10 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 			}
 		}
 	}
+
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4GSClear::Done();
+#endif
 
 	// PS5 port (2026-11-25, AI-assisted): the rest goes block by block, every block it covers completely at once
 	// (GSClearRect.h); it went pixel by pixel, which was 47% of Guitar Hero III's GS thread in the 2.60 field samples.
