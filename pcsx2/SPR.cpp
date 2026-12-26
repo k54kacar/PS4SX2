@@ -11,6 +11,8 @@ static bool spr0finished = false;
 static bool spr1finished = false;
 static u32 mfifotransferred = 0; // FIXME: Remove next time someone bumps savestates, no longer required.
 
+extern void mVU1clearedByEE(); // microVU.cpp
+
 static void TestClearVUs(u32 madr, u32 qwc, bool isWrite)
 {
 	if (madr >= 0x11000000 && (madr < 0x11010000))
@@ -55,6 +57,8 @@ static void TestClearVUs(u32 madr, u32 qwc, bool isWrite)
 			{
 				DbgCon.Warning("scratch pad clearing vu1");
 
+				if (THREAD_VU1)
+					mVU1clearedByEE();
 				CpuVU1->Clear(madr&0x3fff, qwc * 16);
 			}
 		}

@@ -477,22 +477,34 @@ void mVUtestCycles(microVU& mVU, microFlagCycles& mFC)
 				break;
 		}
 	}
-	xMOV(eax, ptr32[&mVU.cycles]);
-	if (EmuConfig.Gamefixes.VUSyncHack)
-		xSUB(eax, mVUcycles); // Running behind, make sure we have time to run the block
+	// Running behind: make sure we have time to run the block. Running ahead: make sure cycles left are above 0
+	const u32 needed = EmuConfig.Gamefixes.VUSyncHack ? mVUcycles : 1;
+	const auto leave = [&]() {
+		xLoadFarAddr(rax, &mVUpBlock->pState);
+		xCALL((void*)mVU.copyPLState);
+
+		if (EmuConfig.Gamefixes.VUSyncHack || EmuConfig.Gamefixes.FullVU0SyncHack)
+			xMOV(ptr32[&mVU.regs().nextBlockCycles], mVUcycles);
+		mVUendProgram(mVU, &mFC, 0);
+	};
+
+	const bool apart = mVUcoldRoom(mVU); // (AI-assisted) the way out stands away from the block (VuBlocksPS4.h)
+	if (apart)
+	{
+		xCMP(ptr32[&mVU.cycles], needed);
+		mVUcold(mVU, xJcc32(Jcc_Signed), leave);
+	}
 	else
-		xSUB(eax, 1); // Running ahead, make sure cycles left are above 0
-
-	xForwardJNS32 skip;
-
-	xLoadFarAddr(rax, &mVUpBlock->pState);
-	xCALL((void*)mVU.copyPLState);
-
-	if (EmuConfig.Gamefixes.VUSyncHack || EmuConfig.Gamefixes.FullVU0SyncHack)
-		xMOV(ptr32[&mVU.regs().nextBlockCycles], mVUcycles);
-	mVUendProgram(mVU, &mFC, 0);
-
-	skip.SetTarget();
+	{
+		xMOV(eax, ptr32[&mVU.cycles]);
+		xSUB(eax, needed);
+		xForwardJNS32 skip;
+		leave();
+		skip.SetTarget();
+	}
+#if defined(PCSX2_PS4_VM_BOOT)
+	(apart ? PS4VuBlocks::s_apart : PS4VuBlocks::s_inside).fetch_add(1, std::memory_order_relaxed);
+#endif
 
 	xSUB(ptr32[&mVU.cycles], mVUcycles);
 }

@@ -325,6 +325,53 @@ __fi void mVUsetFlags(mV, microFlagCycles& mFC)
 #define shuffleMac     ((bMac[3] << 6) | (bMac[2] << 4) | (bMac[1] << 2) | bMac[0])
 #define shuffleClip    ((bClip[3] << 6) | (bClip[2] << 4) | (bClip[1] << 2) | bClip[0])
 
+// (AI-assisted) Puts the 4 instances of the mac or clip flag in order: flags[i] = flags[from[i]], one by one (VuBlocksPS4.h).
+static void mVUmoveFlags(u32* flags, const int (&from)[4])
+{
+	static constexpr int Aside = 4; // in gprT2
+	int source[4], held = -1; // the instance that gprT1 holds
+	for (int i = 0; i < 4; i++)
+		source[i] = from[i];
+
+	const auto moves = [&](int i) { return source[i] != i; };
+	for (;;)
+	{
+		int next = -1, left = -1;
+		for (int i = 0; i < 4; i++)
+		{
+			if (!moves(i))
+				continue;
+			left = i;
+			bool read = false; // by another one that still has to move
+			for (int j = 0; j < 4; j++)
+				read |= j != i && moves(j) && source[j] == i;
+			if (!read && (next < 0 || source[i] == held))
+				next = i;
+		}
+		if (left < 0)
+			return;
+
+		if (next < 0) // they only change places
+		{
+			xMOV(gprT2, ptr32[&flags[left]]);
+			for (int j = 0; j < 4; j++)
+			{
+				if (source[j] == left)
+					source[j] = Aside;
+			}
+			continue;
+		}
+
+		if (source[next] != Aside && source[next] != held)
+		{
+			held = source[next];
+			xMOV(gprT1, ptr32[&flags[held]]);
+		}
+		xMOV(ptr32[&flags[next]], source[next] == Aside ? gprT2 : gprT1);
+		source[next] = next;
+	}
+}
+
 // Recompiles Code for Proper Flags on Block Linkings
 __fi void mVUsetupFlags(mV, microFlagCycles& mFC)
 {
@@ -393,9 +440,16 @@ __fi void mVUsetupFlags(mV, microFlagCycles& mFC)
 			DevCon.WriteLn("mVU%d - Mac Flag", mVU.index);
 		int bMac[4];
 		sortFlag(mFC.xMac, bMac, mFC.cycles);
-		xMOVAPS(xmmT1, ptr128[mVU.macFlag]);
-		xSHUF.PS(xmmT1, xmmT1, shuffleMac);
-		xMOVAPS(ptr128[mVU.macFlag], xmmT1);
+		if (mVUpart(flag_moves))
+		{
+			mVUmoveFlags(mVU.macFlag, bMac);
+		}
+		else
+		{
+			xMOVAPS(xmmT1, ptr128[mVU.macFlag]);
+			xSHUF.PS(xmmT1, xmmT1, shuffleMac);
+			xMOVAPS(ptr128[mVU.macFlag], xmmT1);
+		}
 	}
 
 	if (doCFlagInsts && __Clip)
@@ -404,9 +458,16 @@ __fi void mVUsetupFlags(mV, microFlagCycles& mFC)
 			DevCon.WriteLn("mVU%d - Clip Flag", mVU.index);
 		int bClip[4];
 		sortFlag(mFC.xClip, bClip, mFC.cycles);
-		xMOVAPS(xmmT2, ptr128[mVU.clipFlag]);
-		xSHUF.PS(xmmT2, xmmT2, shuffleClip);
-		xMOVAPS(ptr128[mVU.clipFlag], xmmT2);
+		if (mVUpart(flag_moves))
+		{
+			mVUmoveFlags(mVU.clipFlag, bClip);
+		}
+		else
+		{
+			xMOVAPS(xmmT2, ptr128[mVU.clipFlag]);
+			xSHUF.PS(xmmT2, xmmT2, shuffleClip);
+			xMOVAPS(ptr128[mVU.clipFlag], xmmT2);
+		}
 	}
 }
 

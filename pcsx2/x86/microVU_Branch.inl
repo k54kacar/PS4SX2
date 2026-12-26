@@ -285,11 +285,59 @@ void normBranchCompile(microVU& mVU, u32 branchPC)
 		mVUcompile(mVU, branchPC, (uptr)&mVUregs);
 }
 
+// (AI-assisted) The jump of normJumpCompile when mVUcompileJIT has found the target before: the same check, in the translated code
+// (VuBlocksPS4.h). arg1regd holds the address, all other registers that a call may change are free.
+static void mVUnearJump(mV)
+{
+	static_assert(doJumpCaching && !doJumpAsSameProgram);
+	static_assert(sizeof(microJumpCache) == 16 && offsetof(microJumpCache, prog) == 0 && sizeof(microProgramQuick) == 16);
+	static constexpr sptr Code = offsetof(microJumpCache, x86ptrStart);
+
+	const auto search = [&]() {
+		mVUbackupRegs(mVU);
+		xLoadFarAddr(arg2reg, mVUpBlock);
+		if (!mVU.index)
+			xFastCall((void*)(void (*)())mVUcompileJIT<0>, arg1reg, arg2reg);
+		else
+			xFastCall((void*)(void (*)())mVUcompileJIT<1>, arg1reg, arg2reg);
+		mVUrestoreRegs(mVU);
+		xJMP(gprT1q);
+	};
+
+	xMOV(ptr32[&mVU.regs().start_pc], arg1regd);
+	xLoadFarAddr(rax, mVUpBlock->jumpCache);
+	xLoadFarAddr(r10, &mVU.prog.quick[0].prog);
+	xMOV(r11, ptr64[arg1reg * 2 + rax]); // address / 8 entries of 16 bytes
+	xTEST(r11, r11);
+	s32* const never = xJcc32(Jcc_Zero);
+	xCMP(r11, ptr64[arg1reg * 2 + r10]);
+	s32* const other = xJcc32(Jcc_NotEqual); // another program was uploaded
+	xJMP(ptrNative[arg1reg * 2 + rax + Code]);
+
+	const u8* target = x86Ptr;
+	if (mVUcoldRoom(mVU))
+	{
+		target = mVU.prog.x86cold;
+		mVUcold(mVU, never, search);
+	}
+	else
+	{
+		search();
+		*never = static_cast<s32>(target - (reinterpret_cast<u8*>(never) + 4));
+	}
+	*other = static_cast<s32>(target - (reinterpret_cast<u8*>(other) + 4));
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4VuBlocks::s_jumps.fetch_add(1, std::memory_order_relaxed);
+#endif
+}
+
 void normJumpCompile(mV, microFlagCycles& mFC, bool isEvilJump)
 {
+	const bool near_jump = mVUpart(near_jumps) && !(mVUup.eBit && isEvilJump);
 	memcpy(&mVUpBlock->pStateEnd, &mVUregs, sizeof(microRegInfo));
 	mVUsetupBranch(mVU, mFC);
-	mVUbackupRegs(mVU);
+	if (!near_jump)
+		mVUbackupRegs(mVU);
 
 	if (!mVUpBlock->jumpCache) // Create the jump cache for this block
 	{
@@ -304,6 +352,13 @@ void normJumpCompile(mV, microFlagCycles& mFC, bool isEvilJump)
 	}
 	else
 		xMOV(arg1regd, ptr32[&mVU.branch]);
+
+	if (near_jump)
+	{
+		mVUnearJump(mVU);
+		return;
+	}
+
 	if (doJumpCaching)
 		xLoadFarAddr(arg2reg, mVUpBlock);
 	else

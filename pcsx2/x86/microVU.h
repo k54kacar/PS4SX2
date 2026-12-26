@@ -22,9 +22,13 @@
 #include "microVU_Profiler.h"
 #include "common/Perf.h"
 #if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/VuBlocksPS4.h"
 #include "ps4/core/VuFlagUsePS4.h"
 #include "ps4/core/WaitSkipPS4.h"
 #include "OrbisEEProf.h"
+#define mVUpart(part) (PS4VuBlocks::s_on.part) // (AI-assisted) VuBlocksPS4.h
+#else
+#define mVUpart(part) false
 #endif
 
 // The PS5 port's shortcut for starting a program: the emitter's pointers are only touched when something is compiled, and
@@ -87,6 +91,11 @@ struct microProgManager
 	u8*                x86ptr;             // Pointer to program's recompilation code
 	u8*                x86start;           // Start of program's rec-cache
 	u8*                x86end;             // Limit of program's rec-cache
+	u8*                x86cold;            // (AI-assisted) Code that rarely runs goes here (mVUcold), up to x86coldEnd
+	u8*                x86coldEnd;
+	u32                quickCount;         // (AI-assisted) The entries of quick that are in use: the first quickCount of quickUsed
+	u16                quickUsed[mProgSize/2];
+	volatile u32       quickAll;           // (AI-assisted) Do not trust that list: clear all of quick (mVU1clearedByEE)
 	microRegInfo       lpState;            // Pipeline state from where program left off (useful for continuing execution)
 };
 

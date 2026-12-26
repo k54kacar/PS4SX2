@@ -19,6 +19,16 @@
 // Micro VU - Main Functions
 //------------------------------------------------------------------
 
+// (AI-assisted) The end of the code cache is for code that rarely runs: about a third of all code (mVUtestCycles).
+static void mVUsetLimits(microVU& mVU)
+{
+	u8* const end = mVU.index ? SysMemory::GetVU1RecEnd() : SysMemory::GetVU0RecEnd();
+	const u32 cold = mVUpart(cold_exits) ? (mVU.index ? 12 : 1) * _1mb : 0;
+	mVU.prog.x86coldEnd = end;
+	mVU.prog.x86cold    = end - cold;
+	mVU.prog.x86end     = end - cold - (mVUcacheSafeZone * _1mb);
+}
+
 // Only run this once per VU! ;)
 void mVUinit(microVU& mVU, uint vuIndex)
 {
@@ -31,7 +41,7 @@ void mVUinit(microVU& mVU, uint vuIndex)
 	mVU.progSize     = (mVU.index ? 0x4000 : 0x1000) / 4;
 	mVU.progMemMask  =  mVU.progSize-1;
 	mVU.cache        = vuIndex ? SysMemory::GetVU1Rec() : SysMemory::GetVU0Rec();
-	mVU.prog.x86end  = (vuIndex ? SysMemory::GetVU1RecEnd() : SysMemory::GetVU0RecEnd()) - (mVUcacheSafeZone * _1mb);
+	mVUsetLimits(mVU);
 
 	mVU.regAlloc.reset(new microRegAlloc(mVU.index));
 }
@@ -77,6 +87,7 @@ void mVUreset(microVU& mVU, bool resetReserve)
 	mVU.prog.statusUse = -1; // unknown
 
 	// Setup Dynarec Cache Limits for Each Program
+	mVUsetLimits(mVU);
 	mVU.prog.x86start = xGetAlignedCallTarget();
 	mVU.prog.x86ptr   = mVU.prog.x86start;
 
@@ -95,6 +106,7 @@ void mVUreset(microVU& mVU, bool resetReserve)
 		mVU.prog.quick[i].block = NULL;
 		mVU.prog.quick[i].prog = NULL;
 	}
+	mVU.prog.quickCount = 0;
 }
 
 // Free Allocated Resources
@@ -127,12 +139,28 @@ __fi void mVUclear(mV, u32 addr, u32 size)
 	{
 		mVU.prog.cleared = 1; // Next execution searches/creates a new microprogram
 		std::memset(&mVU.prog.lpState, 0, sizeof(mVU.prog.lpState)); // Clear pipeline state
-		for (u32 i = 0; i < (mVU.progSize / 2); i++)
+		if (mVUpart(short_clear) && !mVU.prog.quickAll)
 		{
-			mVU.prog.quick[i].block = NULL; // Clear current quick-reference block
-			mVU.prog.quick[i].prog = NULL; // Clear current quick-reference prog
+			for (u32 i = 0; i < mVU.prog.quickCount; i++)
+				mVU.prog.quick[mVU.prog.quickUsed[i]] = {};
 		}
+		else
+		{
+			for (u32 i = 0; i < (mVU.progSize / 2); i++)
+			{
+				mVU.prog.quick[i].block = NULL; // Clear current quick-reference block
+				mVU.prog.quick[i].prog = NULL; // Clear current quick-reference prog
+			}
+		}
+		mVU.prog.quickCount = 0;
 	}
+}
+
+// (AI-assisted) The EE is about to clear VU1's programs itself, while the VU1 thread may be running one (SPR.cpp). An entry that is filled
+// in at that moment can miss the list of used entries, so for this game the whole table is cleared from now on, as before.
+void mVU1clearedByEE()
+{
+	microVU1.prog.quickAll = 1;
 }
 
 //------------------------------------------------------------------
@@ -288,6 +316,8 @@ _mVUt __fi void* mVUsearchProg(u32 startPC, uptr pState)
 
 	if (!quick.prog) // If null, we need to search for new program
 	{
+		if (mVU.prog.quickCount < std::size(mVU.prog.quickUsed)) // always, except with quickAll
+			mVU.prog.quickUsed[mVU.prog.quickCount++] = static_cast<u16>(mVU.regs().start_pc / 8); // both ways out fill it in
 		const bool skips_status = mVUskipsStatus(mVU);
 		for (auto it = list->begin(); it != list->end(); ++it)
 		{

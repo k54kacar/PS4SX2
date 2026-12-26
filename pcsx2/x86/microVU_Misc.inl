@@ -195,6 +195,24 @@ __fi void mVUbackupRegs(microVU& mVU, bool toMemory = false, bool onlyNeeded = f
 	}
 }
 
+// (AI-assisted) Code that rarely runs, away from the code around it (VuBlocksPS4.h). It is reached with the given jump (xJcc32) and
+// has to end in a jump itself. Only when mVUcoldRoom says that there is room: each piece is far below 1 KB.
+__fi static bool mVUcoldRoom(const microVU& mVU)
+{
+	return (mVU.prog.x86coldEnd - mVU.prog.x86cold) >= 1024;
+}
+
+template <typename Emit>
+static void mVUcold(microVU& mVU, s32* jump, const Emit& emit)
+{
+	u8* const here = x86Ptr;
+	xSetPtr(mVU.prog.x86cold);
+	*jump = static_cast<s32>(x86Ptr - (reinterpret_cast<u8*>(jump) + 4));
+	emit();
+	mVU.prog.x86cold = x86Ptr;
+	xSetPtr(here);
+}
+
 // Restore Volatile Regs
 __fi void mVUrestoreRegs(microVU& mVU, bool fromMemory = false, bool onlyNeeded = false)
 {
