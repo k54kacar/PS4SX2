@@ -22,6 +22,7 @@
 #include "microVU_Profiler.h"
 #include "common/Perf.h"
 #if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/VuFlagUsePS4.h"
 #include "ps4/core/WaitSkipPS4.h"
 #include "OrbisEEProf.h"
 #endif
@@ -61,6 +62,7 @@ struct microProgram
 	std::deque<microRange>* ranges;          // The ranges of the microProgram that have already been recompiled
 	u32 startPC; // Start PC of this program
 	int idx;     // Program index
+	bool skipsStatus; // (AI-assisted) Made without the status flags that nothing reads (VuFlagUsePS4.h)
 };
 
 typedef std::deque<microProgram*> microProgramList;
@@ -80,6 +82,7 @@ struct microProgManager
 	int                total;              // Total Number of valid MicroPrograms
 	int                isSame;             // Current cached microProgram is Exact Same program as mVU.regs().Micro (-1 = unknown, 0 = No, 1 = Yes)
 	int                cleared;            // Micro Program is Indeterminate so must be searched for (and if no matches are found then recompile a new one)
+	int                statusUse;          // (AI-assisted) PS4VuFlags::Use for the program memory as it is now
 	u32                curFrame;           // Frame Counter
 	u8*                x86ptr;             // Pointer to program's recompilation code
 	u8*                x86start;           // Start of program's rec-cache
@@ -275,7 +278,7 @@ public:
 			for (const microBlockLinkRef& ref : quickLookup)
 			{
 				// if we're using the flag hack, ignore the mac flags going in to the new block too if an exact match wasn't requested.
-				if (mVUsFlagHack)
+				if (CHECK_VU_FLAGHACK || mVU.prog.cur->skipsStatus)
 				{
 					if ((ref.quick & ~0x0C04) != (quick64 & ~0x0C04)) continue;
 				}

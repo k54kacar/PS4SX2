@@ -74,6 +74,7 @@ void mVUreset(microVU& mVU, bool resetReserve)
 	mVU.prog.cur      = NULL;
 	mVU.prog.total    =  0;
 	mVU.prog.curFrame =  0;
+	mVU.prog.statusUse = -1; // unknown
 
 	// Setup Dynarec Cache Limits for Each Program
 	mVU.prog.x86start = xGetAlignedCallTarget();
@@ -121,6 +122,7 @@ __fi void mVUclear(mV, u32 addr, u32 size)
 #ifdef ORBIS_MVU_ENTRY_CACHE
 	mVU.entryCacheGeneration++; // PS5 port (vk-285-11): mVUexecute's lookup cache
 #endif
+	mVU.prog.statusUse = -1; // unknown: the program memory changes
 	if (!mVU.prog.cleared)
 	{
 		mVU.prog.cleared = 1; // Next execution searches/creates a new microprogram
@@ -260,6 +262,23 @@ __fi bool mVUcmpProg(microVU& mVU, microProgram& prog)
 	return true;
 }
 
+// (AI-assisted) Can a VU1 program do without the status flags, because nothing in the program memory reads them?
+static bool mVUskipsStatus(microVU& mVU)
+{
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (!mVU.index || !PS4VuFlags::s_on || CHECK_VU_FLAGHACK)
+		return false;
+	if (mVU.prog.statusUse == PS4VuFlags::Unknown)
+	{
+		mVU.prog.statusUse = PS4VuFlags::ReadsStatus(mVU.regs().Micro, mVU.microMemSize) ? PS4VuFlags::Used : PS4VuFlags::Unused;
+		PS4VuFlags::s_scans.fetch_add(1, std::memory_order_relaxed);
+	}
+	return mVU.prog.statusUse == PS4VuFlags::Unused;
+#else
+	return false;
+#endif
+}
+
 // Searches for Cached Micro Program and sets prog.cur to it (returns entry-point to program)
 _mVUt __fi void* mVUsearchProg(u32 startPC, uptr pState)
 {
@@ -269,9 +288,10 @@ _mVUt __fi void* mVUsearchProg(u32 startPC, uptr pState)
 
 	if (!quick.prog) // If null, we need to search for new program
 	{
+		const bool skips_status = mVUskipsStatus(mVU);
 		for (auto it = list->begin(); it != list->end(); ++it)
 		{
-			bool b = mVUcmpProg(mVU, *it[0]);
+			bool b = it[0]->skipsStatus == skips_status && mVUcmpProg(mVU, *it[0]);
 
 			if (b)
 			{
@@ -294,6 +314,14 @@ _mVUt __fi void* mVUsearchProg(u32 startPC, uptr pState)
 		mVU.prog.cleared = 0;
 		mVU.prog.isSame  = 1;
 		mVU.prog.cur     = mVUcreateProg(mVU, mVU.regs().start_pc/8);
+		mVU.prog.cur->skipsStatus = skips_status; // before the first block is made
+#if defined(PCSX2_PS4_VM_BOOT)
+		if (mVU.index)
+		{
+			PS4VuFlags::s_programs.fetch_add(1, std::memory_order_relaxed);
+			PS4VuFlags::s_without.fetch_add(skips_status, std::memory_order_relaxed);
+		}
+#endif
 		void* entryPoint = mVUblockFetch(mVU,  startPC, pState);
 		quick.block      = mVU.prog.cur->block[startPC/8];
 		quick.prog       = mVU.prog.cur;
@@ -675,7 +703,11 @@ void OrbisVU1Dump()
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
 	char path[96];
+#if defined(PCSX2_PS4_VM_BOOT)
+	std::snprintf(path, sizeof(path), "/data/PS4SX2/logs/vu1dump-%d.bin", n);
+#else
 	std::snprintf(path, sizeof(path), "/data/PCSX2/logs/vu1dump-%d.bin", n);
+#endif
 	printf("[vudump] %d: %u programs, %u blocks, code %p + %#llx, %zu bytes, built in %.1f ms on the MTVU thread -> %s\n", n,
 		nprog, nblocks, static_cast<const void*>(base), static_cast<unsigned long long>(used), out.size(), ms, path);
 	fflush(stdout);

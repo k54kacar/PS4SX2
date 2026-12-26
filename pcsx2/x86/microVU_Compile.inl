@@ -549,7 +549,7 @@ __fi void mVUinitFirstPass(microVU& mVU, uptr pState, u8* thisPtr)
 	mVUregs.blockType = 0;
 	mVUregs.viBackUp  = 0;
 	mVUregs.flagInfo  = 0;
-	mVUsFlagHack = CHECK_VU_FLAGHACK;
+	mVUsFlagHack = CHECK_VU_FLAGHACK || mVU.prog.cur->skipsStatus;
 	mVUinitConstValues(mVU);
 }
 
