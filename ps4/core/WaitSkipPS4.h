@@ -25,6 +25,7 @@ namespace PS4WaitSkip
 		bool light_events = false; // an event test that only comes for a DMA step does just that step (PS4LightEventTest)
 		bool vu0_short = false; // a VU0 program is started and ended by one function (PS4RunVu0, microVU.cpp)
 		bool iop_idle = false; // a turn of the IOP that stays in its idle loop is only added up (recExecuteBlock, iR3000A.cpp)
+		bool vu1_reg_reads = false; // a VU0 program reads the VU1 registers that no VU1 program changes without a wait (mVUaddrFix)
 		bool call_returns = false; // the game's calls and returns are real CALL and RET (ReturnStackPS4.inl)
 		bool vif1_packets = false; // with vif1_run: simple packets by a short route (VU_Thread::PS4Vif1SimplePackets)
 	};
@@ -41,6 +42,7 @@ namespace PS4WaitSkip
 		std::uint64_t vif1_packets = 0; // two of vif1_steps each
 		std::uint64_t vu0_starts = 0, vu0_at_once = 0, vu0_runs = 0; // at_once: done within the first few cycles; runs: also going on
 		std::uint64_t iop_turns = 0, iop_idle_turns = 0;
+		std::uint64_t vu1_reg_reads = 0; // reads of VU1's registers by VU0 without a wait
 		std::uint64_t due[33] = {}; // only with vm-profile-ee: event tests by the DMA or unit due (EE_EventType); 32 = none of them
 	};
 

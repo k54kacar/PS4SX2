@@ -1178,7 +1178,7 @@ mVUop(mVU_ILW)
 
 				xADD(gprT1, gprT2);
 			}
-			mVUaddrFix(mVU, gprT1q, gprT2q);
+			mVUaddrFix(mVU, gprT1q, gprT2q, true);
 		}
 
 		const xRegister32& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
@@ -1205,7 +1205,7 @@ mVUop(mVU_ILWR)
 		if (_Is_)
 		{
 			mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
-			mVUaddrFix (mVU, gprT1q, gprT2q);
+			mVUaddrFix(mVU, gprT1q, gprT2q, true);
 
 			const xRegister32& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
 			xMOVZX(regT, ptr16[xComplexAddress(gprT2q, ptr, gprT1q)]);
@@ -1369,7 +1369,7 @@ mVUop(mVU_LQ)
 
 				xADD(gprT1, gprT2);
 			}
-			mVUaddrFix(mVU, gprT1q, gprT2q);
+			mVUaddrFix(mVU, gprT1q, gprT2q, true);
 		}
 
 		const xmm& Ft = mVU.regAlloc->allocReg(-1, _Ft_, _X_Y_Z_W);
@@ -1393,7 +1393,7 @@ mVUop(mVU_LQD)
 			xDEC(regS);
 			xMOVSX(gprT1, xRegister16(regS)); // TODO: Confirm
 			mVU.regAlloc->clearNeeded(regS);
-			mVUaddrFix(mVU, gprT1q, gprT2q);
+			mVUaddrFix(mVU, gprT1q, gprT2q, true);
 			is = gprT1q;
 		}
 		else
@@ -1434,7 +1434,7 @@ mVUop(mVU_LQI)
 			xMOVSX(gprT1, xRegister16(regS)); // TODO: Confirm
 			xINC(regS);
 			mVU.regAlloc->clearNeeded(regS);
-			mVUaddrFix(mVU, gprT1q, gprT2q);
+			mVUaddrFix(mVU, gprT1q, gprT2q, true);
 			is = gprT1q;
 		}
 		if (!mVUlow.noWriteVF)

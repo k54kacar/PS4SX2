@@ -23,6 +23,7 @@
 #include "common/Perf.h"
 #if defined(PCSX2_PS4_VM_BOOT)
 #include "ps4/core/WaitSkipPS4.h"
+#include "OrbisEEProf.h"
 #endif
 
 // The PS5 port's shortcut for starting a program: the emitter's pointers are only touched when something is compiled, and
@@ -117,6 +118,7 @@ struct microVU
 	u8* exitFunctXG;  // Function Ptr to the recompiler dispatcher (xgkick exit)
 	u8* compareStateF;// Function Ptr to search which compares all state.
 	u8* waitMTVU;     // Ptr to function to save registers/sync VU1 thread
+	u8* waitMTVURead; // (AI-assisted) The same before a read: some registers need no wait
 	u8* copyPLState;  // Ptr to function to copy pipeline state into microVU
 	u8* resumePtrXG;  // Ptr to recompiled code position to resume xgkick
 	u32 code;         // Contains the current Instruction

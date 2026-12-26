@@ -63,7 +63,7 @@ _Z8hwRead32ILj11EEjj
 _ZN9VU_Thread20PS4Vif1SimplePacketsEv
 _Z14hwDmacSrcChainR5DMAChi
 _Z12vifExecQueuei
-_ZL11mVUwaitMTVUv
+_ZL11mVUwaitMTVUj
 _ZN9VU_Thread15Get_MTVUChangesEv
 _ZN5R590011Interpreter10OpcodeImpl4COP02EIEv
 _ZN15IPU_Fifo_Output4readEPvj

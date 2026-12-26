@@ -189,7 +189,11 @@ static void mVUGenerateWaitMTVU(mV)
 		}
 	}
 
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+	xFastCall((void*)mVUwaitMTVU, gprT1); // still the address (mVUaddrFix), like after the call
+#else
 	xFastCall((void*)mVUwaitMTVU);
+#endif
 
 	stack_offset = (num_xmms - 1) * sizeof(u128) + SHADOW_STACK_SIZE;
 	for (int i = static_cast<int>(iREGCNT_XMM - 1); i >= 0; i--)
@@ -217,6 +221,28 @@ static void mVUGenerateWaitMTVU(mV)
 
 	Perf::any.Register(mVU.waitMTVU, static_cast<u32>(xGetPtr() - mVU.waitMTVU),
 		mVU.index ? "VU1WaitMTVU" : "VU0WaitMTVU");
+
+	mVU.waitMTVURead = mVU.waitMTVU;
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+	if (PS4WaitSkip::s_on.vu1_reg_reads)
+	{
+		// (AI-assisted) VU1's VI28 to VI31 (addresses ending in 0x3c to 0x3f) are never written by the VU1 thread:
+		// programs only reach VI00 to VI15 and the flags, I, Q, P, R and TPC. So a read of them needs no wait.
+		// 24 The Game animates its characters with a VU0 program that takes two bones per point; a point with one
+		// bone has -1 for the second, with weight 0. That address is VI31, and every such point waited for VU1.
+		mVU.waitMTVURead = xGetAlignedCallTarget();
+		xMOV(gprT2, gprT1); // free until after the call, see above
+		xNOT(gprT2);
+		xTEST(gprT2, 0x3c);
+		xForwardJNZ8 wait;
+		xADD(ptr64[&PS4WaitSkip::s_count.vu1_reg_reads], 1);
+		xRET();
+		wait.SetTarget();
+		xMOVZX(gprT1, gprT1b); // the bits above are not used after the call either
+		xOR(gprT1, 0x10000); // a read, for the log
+		xJMP((void*)mVU.waitMTVU);
+	}
+#endif
 }
 
 static void mVUGenerateCopyPipelineState(mV)

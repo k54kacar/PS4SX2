@@ -375,7 +375,9 @@ void MTGS::InitAndReadFIFO(u8* mem, u32 qwc)
 	}
 
 	SendPointerPacket(Command::InitAndReadFIFO, qwc, mem);
+	const unsigned long long t0 = __builtin_ia32_rdtsc();
 	WaitGS(false, false, false);
+	PS4EEWait::ReadPictureBack(vif1.BITBLTBUF._u64, vif1.TRXREG._u64, qwc, __builtin_ia32_rdtsc() - t0);
 }
 
 union PacketTagType
@@ -838,7 +840,7 @@ void MTGS::MainLoop()
 // If syncRegs, then writes pcsx2's gs regs to MTGS's internal copy
 // If weakWait, then this function is allowed to exit after MTGS finished a path1 packet
 // If isMTVU, then this implies this function is being called from the MTVU thread...
-void MTGS::WaitGS(bool syncRegs, bool weakWait, bool isMTVU)
+__noinline void MTGS::WaitGS(bool syncRegs, bool weakWait, bool isMTVU) // not inline: its return address tells who waited
 {
 	pxAssertMsg(IsOpen(), "MTGS Warning!  WaitGS issued on a closed thread.");
 	if (!IsOpen()) [[unlikely]]
@@ -887,8 +889,11 @@ void MTGS::WaitGS(bool syncRegs, bool weakWait, bool isMTVU)
 		OrbisEEWaitScope orbis_wait(isMTVU ? PS4EEWait::None : PS4EEWait::GS); // vk-285-8
 		if (!s_sem_event.WaitForEmpty())
 			pxFailRel("MTGS Thread Died");
-		g_orbis_ee_waitgs_ticks += __builtin_ia32_rdtsc() - t0;
+		const unsigned long long ticks = __builtin_ia32_rdtsc() - t0;
+		g_orbis_ee_waitgs_ticks += ticks;
 		++g_orbis_ee_waitgs_n;
+		if (!isMTVU)
+			PS4EEWait::WaitedForGS(__builtin_return_address(0), ticks);
 	}
 
 	pxAssert(!(weakWait && syncRegs) && "No synchronization for this!");
@@ -1496,7 +1501,7 @@ void Gif_MTGS_Wait(bool isMTVU)
 // doesn't allow but which must not spin forever, or when flags/gifwaitfull asks for the old wait (live).
 // Counted with WaitGS's waits ([threads] ee_waitgs_ms). Needs proper testing.
 extern bool OrbisFlag(const char* name);
-bool Gif_MTGS_WaitRead(std::atomic<int>& readAmount, s32 extra, s32 target)
+__noinline bool Gif_MTGS_WaitRead(std::atomic<int>& readAmount, s32 extra, s32 target)
 {
 #if defined(PCSX2_GS_MTGS_PROBE)
 	// (AI-assisted) Drain the actual worker before the producer reuses a path region.
@@ -1525,8 +1530,10 @@ bool Gif_MTGS_WaitRead(std::atomic<int>& readAmount, s32 extra, s32 target)
 		else
 			std::this_thread::yield();
 	}
-	g_orbis_ee_waitgs_ticks += __builtin_ia32_rdtsc() - t0;
+	const unsigned long long ticks = __builtin_ia32_rdtsc() - t0;
+	g_orbis_ee_waitgs_ticks += ticks;
 	++g_orbis_ee_waitgs_n;
+	PS4EEWait::WaitedForGS(__builtin_return_address(0), ticks);
 	return reached;
 #endif
 }

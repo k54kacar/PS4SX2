@@ -292,15 +292,25 @@ static inline u32 branchAddr(const mV)
 	return ((((iPC + 2) + (_Imm11_ * 2)) & mVU.progMemMask) * 4);
 }
 
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+// (AI-assisted) address: as the program gave it, for the log; a read has only bit 16 set above it.
+static void mVUwaitMTVU(u32 address)
+{
+	const u64 start = __builtin_ia32_rdtsc();
+	vu1Thread.WaitVU();
+	PS4EEWait::WaitedForVU1Register(address, __builtin_ia32_rdtsc() - start);
+}
+#else
 static void mVUwaitMTVU()
 {
 	if (IsDevBuild)
 		DevCon.WriteLn("microVU0: Waiting on VU1 thread to access VU1 regs!");
 	vu1Thread.WaitVU();
 }
+#endif
 
 // Transforms the Address in gprReg to valid VU0/VU1 Address
-__fi void mVUaddrFix(mV, const xAddressReg& gprReg, const xAddressReg& tmpReg)
+__fi void mVUaddrFix(mV, const xAddressReg& gprReg, const xAddressReg& tmpReg, bool isRead = false)
 {
 	if (isVU1)
 	{
@@ -326,7 +336,7 @@ __fi void mVUaddrFix(mV, const xAddressReg& gprReg, const xAddressReg& tmpReg)
 						mVUrestoreRegs(mVU, true, false);
 					}
 #endif
-				xFastCall((void*)mVU.waitMTVU);
+				xFastCall((void*)(isRead ? mVU.waitMTVURead : mVU.waitMTVU));
 			}
 			xAND(xRegister32(gprReg.Id), 0x3f); // ToDo: theres a potential problem if VU0 overrides VU1's VF0/VI0 regs!
 			sptr offset = (u128*)VU1.VF - (u128*)VU0.Mem;

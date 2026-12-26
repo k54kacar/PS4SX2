@@ -58,6 +58,67 @@ namespace PS4EEWait
 			return;
 		}
 	}
+
+	// Which VU1 registers VU0 programs waited for (mVUwaitMTVU), for the log line "VU0 waits for VU1 registers".
+	// key: the address in VU0's memory, plus 0x10000 for a read; a write may have all the bits above set. EE thread only.
+	struct Register
+	{
+		std::uint32_t key = 0;
+		std::uint64_t count = 0, ticks = 0;
+	};
+	inline Register s_vu1_registers[8];
+	inline void WaitedForVU1Register(std::uint32_t key, std::uint64_t ticks)
+	{
+		if ((key >> 16) != 1)
+			key &= 0xffff;
+		for (Register& entry : s_vu1_registers)
+		{
+			if (entry.key != key && entry.count != 0)
+				continue;
+			entry.key = key;
+			++entry.count;
+			entry.ticks += ticks;
+			return;
+		}
+		++s_vu1_registers[7].count; // no room: shown with the last one
+		s_vu1_registers[7].ticks += ticks;
+	}
+
+	// Which code waited for the GS thread (return addresses), for the log line "EE waits for the GS thread". EE thread only.
+	inline Place s_gs_places[8];
+	inline void WaitedForGS(const void* address, std::uint64_t ticks)
+	{
+		for (Place& place : s_gs_places)
+		{
+			if (place.address != address && place.address)
+				continue;
+			place.address = address;
+			place.ticks += ticks;
+			return;
+		}
+	}
+
+	// Pictures the game reads back from the GS (MTGS::InitAndReadFIFO). EE thread only.
+	struct ReadBack
+	{
+		std::uint64_t buffer = 0, size = 0; // BITBLTBUF and TRXREG
+		std::uint64_t count = 0, quadwords = 0, ticks = 0;
+	};
+	inline ReadBack s_read_backs[4];
+	inline void ReadPictureBack(std::uint64_t buffer, std::uint64_t size, std::uint32_t quadwords, std::uint64_t ticks)
+	{
+		for (ReadBack& entry : s_read_backs)
+		{
+			if ((entry.buffer != buffer || entry.size != size) && entry.count != 0)
+				continue;
+			entry.buffer = buffer;
+			entry.size = size;
+			++entry.count;
+			entry.quadwords += quadwords;
+			entry.ticks += ticks;
+			return;
+		}
+	}
 } // namespace PS4EEWait
 
 struct OrbisEEWaitScope
