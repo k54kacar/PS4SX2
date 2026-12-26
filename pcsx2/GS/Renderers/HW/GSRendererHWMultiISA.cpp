@@ -5,6 +5,9 @@
 
 #include "GS/Renderers/SW/GSTextureCacheSW.h"
 #include "GS/Renderers/SW/GSRasterizer.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/GSPagesPS4.h"
+#endif
 
 class CURRENT_ISA::GSRendererHWFunctions
 {
@@ -77,6 +80,10 @@ bool GSRendererHWFunctions::SwPrimRender(GSRendererHW& hw, bool invalidate_tc, b
 	data.frame = g_perfmon.GetFrame();
 
 	gd.vm = hw.m_mem.m_vm8;
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4GSPages::Forget(context->offset.fb, scissor); // (AI-assisted)
+	PS4GSPages::Forget(context->offset.zb, scissor);
+#endif
 
 	gd.fbo = context->offset.fb;
 	gd.zbo = context->offset.zb;

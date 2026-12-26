@@ -5,10 +5,16 @@
 #include "MTVU.h"
 #include "common/Perf.h"
 #include "common/StringUtil.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/VifLookupPS4.h"
+#endif
 
 void dVifReset(int idx)
 {
 	nVif[idx].vifBlocks.reset();
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4VifLookup::s_tables[idx].Clear();
+#endif
 
 	const size_t offset = idx ? HostMemoryMap::VIF1recOffset : HostMemoryMap::VIF0recOffset;
 	const size_t size = idx ? HostMemoryMap::VIF1recSize : HostMemoryMap::VIF0recSize;
@@ -19,6 +25,9 @@ void dVifReset(int idx)
 void dVifRelease(int idx)
 {
 	nVif[idx].vifBlocks.clear();
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4VifLookup::s_tables[idx].Clear();
+#endif
 }
 
 VifUnpackSSE_Dynarec::VifUnpackSSE_Dynarec(const nVifStruct& vif_, const nVifBlock& vifBlock_)
@@ -486,10 +495,30 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 	//	doMask >> 4, doMask ? wxsFormat( L"0x%08x", block.mask ).c_str() : L"ignored"
 	//);
 
-	// Seach in cache before trying to compile the block
-	nVifBlock* b = v.vifBlocks.find(block);
-	if (!b) [[unlikely]]
-		b = dVifCompile<idx>(block, isFill);
+	uptr start_ptr;
+	uint length;
+#if defined(PCSX2_PS4_VM_BOOT)
+	// (AI-assisted) First the small table (ps4/core/VifLookupPS4.h).
+	PS4VifLookup::Entry& recent = PS4VifLookup::s_tables[idx].At(hash_key, key0, key1);
+	if (PS4VifLookup::s_on && PS4VifLookup::Table::Is(recent, hash_key, key0, key1)) [[likely]]
+	{
+		start_ptr = recent.code;
+		length = recent.length;
+	}
+	else
+#endif
+	{
+		// Seach in cache before trying to compile the block
+		nVifBlock* b = v.vifBlocks.find(block);
+		if (!b) [[unlikely]]
+			b = dVifCompile<idx>(block, isFill);
+		start_ptr = b->startPtr;
+		length = b->length;
+#if defined(PCSX2_PS4_VM_BOOT)
+		if (PS4VifLookup::s_on)
+			recent = {start_ptr, hash_key, key0, key1, length, 0};
+#endif
+	}
 
 	{ // Execute the block
 		const VURegs& VU = vuRegs[idx];
@@ -498,10 +527,10 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 		u8* startmem = VU.Mem + (vif.tag.addr & (vuMemLimit - 0x10));
 		u8* endmem   = VU.Mem + vuMemLimit;
 
-		if ((startmem + b->length) <= endmem) [[likely]]
+		if ((startmem + length) <= endmem) [[likely]]
 		{
 			// No wrapping, you can run the fast dynarec
-			((nVifrecCall)b->startPtr)((uptr)startmem, (uptr)data);
+			((nVifrecCall)start_ptr)((uptr)startmem, (uptr)data);
 		}
 		else
 		{

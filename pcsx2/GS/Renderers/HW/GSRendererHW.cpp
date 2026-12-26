@@ -10,6 +10,7 @@
 #include "ps4/core/GSProfilePS4.h"
 #if defined(PCSX2_PS4_VM_BOOT)
 #include "ps4/core/GSClearPS4.h"
+#include "ps4/core/GSPagesPS4.h"
 #endif
 #include "GS/GSUtil.h"
 #include "Host.h"
@@ -2534,6 +2535,9 @@ void GSRendererHW::SwSpriteRender()
 	if (invalidate_local_mem_before_fb_read && (alpha_blending_enabled || fb_mask_enabled))
 		g_texture_cache->InvalidateLocalMem(dpo, m_r);
 
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4GSPages::Forget(dpo, GSVector4i(dx, dy, dx + w, dy + h)); // (AI-assisted)
+#endif
 	for (int y = 0; y < h; y++, ++sy, ++dy)
 	{
 		u32* vm = m_mem.vm32();
@@ -10602,6 +10606,20 @@ void PS4PrintClearStats(double interval_seconds, void (*log)(const char*, ...))
 	s_prev_rest = s_orbis_clear_px_rest;
 }
 
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) Whole pages next to each other, except the ones that hold these values already (ps4/core/GSPagesPS4.h).
+static void PS4FillPages(GSVector4i* ptr, u32 page, u32 pages, const GSVector4i& value, const GSVector4i& keep, bool keeps, bool look)
+{
+	static_assert(PS4GSPages::COUNT == GS_MAX_PAGES && PS4GSPages::BLOCKS == GS_BLOCKS_PER_PAGE);
+	constexpr u32 vectors = GS_PAGE_SIZE / sizeof(GSVector4i);
+	for (u32 i = 0; i < pages; i++, ptr += vectors)
+	{
+		if (PS4GSPages::Fill(page + i, value.U32[0], keeps ? keep.U32[0] : 0))
+			PS4GSClear::Fill(ptr, ptr + vectors, value, keep, keeps, look);
+	}
+}
+#endif
+
 void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, u32 vert_color)
 {
 	const u64 orbis_t0 = __builtin_ia32_rdtsc(); // GS clears line (TSC: no clock_gettime per clear)
@@ -10624,6 +10642,8 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 	const u32 fbw = m_cached_ctx.FRAME.FBW;
 #if defined(PCSX2_PS4_VM_BOOT)
 	const bool ps4_fill = PS4GSClear::s_way != PS4GSClear::Way::Usual, ps4_look = PS4GSClear::s_way == PS4GSClear::Way::Look; // (AI-assisted)
+	if (!ps4_fill)
+		PS4GSPages::ForgetAll();
 #endif
 	const u32 pages_wide = r.z / 64u;
 	const GSVector2i& pgs = GSLocalMemory::m_psm[psm].pgs;
@@ -10646,7 +10666,7 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 #if defined(PCSX2_PS4_VM_BOOT)
 				if (ps4_fill)
 				{
-					PS4GSClear::Fill(ptr, ptr_end, vcolor, mask, drawing_mask != 0, ps4_look);
+					PS4FillPages(ptr, current_page, pages_wide, vcolor, mask, drawing_mask != 0, ps4_look);
 					continue;
 				}
 #endif
@@ -10679,7 +10699,7 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 #if defined(PCSX2_PS4_VM_BOOT)
 				if (ps4_fill)
 				{
-					PS4GSClear::Fill(ptr, ptr_end, vcolor, mask, true, ps4_look);
+					PS4FillPages(ptr, current_page, pages_wide, vcolor, mask, true, ps4_look);
 					continue;
 				}
 #endif
@@ -10708,7 +10728,7 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 #if defined(PCSX2_PS4_VM_BOOT)
 				if (ps4_fill)
 				{
-					PS4GSClear::Fill(ptr, ptr_end, vcolor, mask, converted_mask != 0, ps4_look);
+					PS4FillPages(ptr, current_page, pages_wide, vcolor, mask, converted_mask != 0, ps4_look);
 					continue;
 				}
 #endif
@@ -10731,6 +10751,8 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 
 #if defined(PCSX2_PS4_VM_BOOT)
 	PS4GSClear::Done();
+	if (left < right && top < bottom)
+		PS4GSPages::Forget(off, GSVector4i(left, top, right, bottom)); // what is left is written below
 #endif
 
 	// PS5 port (2026-11-25, AI-assisted): the rest goes block by block, every block it covers completely at once

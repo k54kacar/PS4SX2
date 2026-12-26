@@ -10,6 +10,9 @@
 #include "GS/GSPerfMon.h"
 #include "GS/GSUtil.h"
 #include "GS/GSXXH.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/GSPagesPS4.h"
+#endif
 #include "OrbisDeferredLog.h" // vk-285-125: the [tcstat] line
 
 #include "common/Console.h"
@@ -7532,6 +7535,9 @@ void GSTextureCache::Read(Target* t, const GSVector4i& r)
 	const GSOffset off = g_gs_renderer->m_mem.GetOffset(TEX0.TBP0, TEX0.TBW, TEX0.PSM);
 	u8* bits = const_cast<u8*>(dltex->get()->GetMapPointer());
 	const u32 pitch = dltex->get()->GetMapPitch();
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4GSPages::Forget(off, r); // (AI-assisted)
+#endif
 
 	switch (TEX0.PSM)
 	{
@@ -7573,6 +7579,9 @@ void GSTextureCache::Read(Source* t, const GSVector4i& r)
 	if (m_color_download_texture->Map(drc))
 	{
 		const GSOffset off = g_gs_renderer->m_mem.GetOffset(t->m_TEX0.TBP0, t->m_TEX0.TBW, t->m_TEX0.PSM);
+#if defined(PCSX2_PS4_VM_BOOT)
+		PS4GSPages::Forget(off, r); // (AI-assisted)
+#endif
 		g_gs_renderer->m_mem.WritePixel32(
 			const_cast<u8*>(m_color_download_texture->GetMapPointer()), m_color_download_texture->GetMapPitch(), off, r);
 		m_color_download_texture->Unmap();

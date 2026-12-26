@@ -38,6 +38,7 @@ namespace PS4WaitSkip
 		std::uint64_t yields = 0, yield_skips = 0, yield_cycles = 0;
 		std::uint64_t vif1_in_place = 0; // part of vif1_steps
 		std::uint64_t vu_kicks_saved = 0;
+		u64 vu_unpacks_flushed = 0; // unpacks to VU1 after a FLUSH code, so the game itself waited for the last VU1 program first
 		std::uint64_t light_events = 0; // not part of the event tests counted by g_orbis_ee_evtests
 		std::uint64_t vif1_packets = 0; // two of vif1_steps each
 		std::uint64_t vu0_starts = 0, vu0_at_once = 0, vu0_runs = 0; // at_once: done within the first few cycles; runs: also going on
@@ -48,6 +49,8 @@ namespace PS4WaitSkip
 
 	// While PS4RunVif1WhileWaiting (R5900.cpp) runs the steps of a VIF1 transfer: what it found before the step.
 	// A step that only asks for the next one (vif1Interrupt) may go on in place as long as this still holds.
+	inline bool s_vif1_flushed = false; // a FLUSH code or a new VU1 program came since the last VU1 program was started (only counted: vu_unpacks_flushed)
+
 	struct Vif1Run
 	{
 		bool active = false;

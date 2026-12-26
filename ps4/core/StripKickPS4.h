@@ -16,7 +16,11 @@
 // exactly the same vertices, indices, counters and draw rectangle behind. GSState only calls it when nothing out of the ordinary can
 // happen in the packet (GSState::PS4CanKickStrip); all else goes the usual way, also the first triangle of every draw.
 //
-// Off with /data/PS4SX2/vm-no-gs-strips, read when the app starts (ps4/vm/main.cpp).
+// Three kinds of packets. The first is the one that has its own handler in GSState. Half of God of War II's models have an empty
+// register between the texture coordinate and the color, and its shadows have no color at all: those went register by register,
+// a quarter of the GS thread in a fight (PKG-89). See GSState::PS4TransferStrip.
+//
+// Off with /data/PS4SX2/vm-no-gs-strips, the last two kinds with vm-no-gs-more-strips, read when the app starts (ps4/vm/main.cpp).
 
 #include "GS/GSRegs.h"
 #include "GS/GSVector.h"
@@ -26,10 +30,19 @@
 
 namespace PS4StripKick
 {
-	inline bool s_on = false;
-	inline std::atomic<u64> s_all{0}, s_vertices{0}; // written by the GS thread: all vertices in packets of these two formats, and the ones that went through Run
+	inline bool s_on = false, s_more = false;
+	inline bool s_once = false; // GSVertexTraceFMM.cpp: look at each vertex of a strip once, vm-no-gs-vertex-once
+	inline std::atomic<u64> s_all{0}, s_vertices{0}; // written by the GS thread: all vertices of strips in packets of these formats, and the ones that went through Run
 
 	inline void Count(std::atomic<u64>& counter, u32 n) { counter.store(counter.load(std::memory_order_relaxed) + n, std::memory_order_relaxed); }
+
+	enum class Layout
+	{
+		StqRgbaXyz,
+		StqNopRgbaXyz,
+		StqXyz, // the color stays what it was
+	};
+	constexpr u32 Registers(Layout l) { return l == Layout::StqRgbaXyz ? 3 : l == Layout::StqNopRgbaXyz ? 4 : 2; }
 
 	struct Buffers
 	{
@@ -42,9 +55,9 @@ namespace PS4StripKick
 
 	// fog: position with fog (XYZF2), otherwise XYZ2. native: at the PS2's own resolution (GSState::m_nativeres).
 	// uv_fog: m_v's UV and FOG in the upper half, zeros in the lower half. cull and in: from the scissor; cull may not be empty.
-	// last: gets the last vertex. There has to be a triangle in the draw already, at most two vertices wait for a third one
+	// last: the last vertex, before (its color and Q, for StqXyz) and after. There has to be a triangle in the draw already, at most two vertices wait for a third one
 	// (tail - head), and there is room for all vertices of the packet.
-	template <bool fog, bool native>
+	template <bool fog, bool native, Layout layout>
 	__forceinline void Run(Buffers& b, const GIFPackedReg* RESTRICT r, const GIFPackedReg* RESTRICT const r_end, const GSVector4i& xyof,
 		const GSVector4i& cull, const GSVector4i& in, const GSVector4i& uv_fog, GSVector4i (&last)[2])
 	{
@@ -53,6 +66,9 @@ namespace PS4StripKick
 		const __m128i bytes_xyz = _mm_setr_epi8(0, 1, 4, 5, 8, 9, 10, 11, -1, -1, -1, -1, -1, -1, -1, -1);
 		const __m128i bytes_xy = _mm_setr_epi8(0, 1, 4, 5, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
 		const __m128i bytes_xyxy = _mm_setr_epi8(0, 1, -1, -1, 4, 5, -1, -1, 0, 1, -1, -1, 4, 5, -1, -1);
+		constexpr u32 step = Registers(layout), at_xyz = step - 1, at_rgba = at_xyz - (layout == Layout::StqXyz ? 0 : 1);
+		const __m128i q_lane = _mm_setr_epi32(0, 0, 0, -1), largest_q = _mm_setr_epi32(0, 0, 0, 0x7f7fffff); // FLT_MAX
+		const __m128i old_color = last[0];
 		const __m128i zf_mask = _mm_setr_epi32(0, 0, 0x00ffffff, 0xff);
 		const __m128i constant = fog ? _mm_and_si128(uv_fog, _mm_setr_epi32(0, 0, -1, 0)) : static_cast<__m128i>(uv_fog);
 		const __m128i ones = _mm_set1_epi32(-1);
@@ -76,11 +92,23 @@ namespace PS4StripKick
 		{
 			// The vertex, as the usual code makes it. Q = 0 becomes FLT_MIN (see GIFPackedRegHandlerSTQ).
 			const __m128i stq = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&r[0]));
-			const __m128i rgba = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(&r[1])), bytes_rgba);
-			const __m128i xyz = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&r[2]));
-			const u32 skip = r[2].U32[3] & 0x8000;
-			m0 = _mm_blend_epi16(_mm_shuffle_epi32(stq, _MM_SHUFFLE(2, 2, 1, 0)), rgba, 0x30);
-			m0 = _mm_or_si128(m0, _mm_and_si128(_mm_cmpeq_epi32(m0, _mm_setzero_si128()), smallest_q));
+			const __m128i xyz = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&r[at_xyz]));
+			const u32 skip = r[at_xyz].U32[3] & 0x8000;
+			if constexpr (layout == Layout::StqXyz)
+			{
+				m0 = _mm_blend_epi16(stq, old_color, 0xf0);
+			}
+			else
+			{
+				const __m128i rgba = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(&r[at_rgba])), bytes_rgba);
+				m0 = _mm_blend_epi16(_mm_shuffle_epi32(stq, _MM_SHUFFLE(2, 2, 1, 0)), rgba, 0x30);
+				m0 = _mm_or_si128(m0, _mm_and_si128(_mm_cmpeq_epi32(m0, _mm_setzero_si128()), smallest_q));
+				if constexpr (layout == Layout::StqNopRgbaXyz) // as GIFPackedRegHandlerSTQ: NaN becomes FLT_MAX
+				{
+					const __m128i nan = _mm_and_si128(_mm_castps_si128(_mm_cmpunord_ps(_mm_castsi128_ps(m0), _mm_castsi128_ps(m0))), q_lane);
+					m0 = _mm_blendv_epi8(m0, largest_q, nan);
+				}
+			}
 			if constexpr (fog)
 			{
 				const __m128i zf = _mm_shuffle_epi32(_mm_and_si128(_mm_srli_epi32(xyz, 4), zf_mask), _MM_SHUFFLE(3, 1, 2, 0));
@@ -96,7 +124,7 @@ namespace PS4StripKick
 			b.xy[xy_tail & 3] = GSVector4i(v0);
 			tail++;
 			xy_tail++;
-			r += 3;
+			r += step;
 
 			const __m128i equal01 = _mm_cmpeq_epi64(v0, v1), equal02 = _mm_cmpeq_epi64(v0, v2);
 			const __m128i low = _mm_min_epi32(_mm_min_epi32(v0, v1), v2), high = _mm_max_epi32(_mm_max_epi32(v0, v1), v2);

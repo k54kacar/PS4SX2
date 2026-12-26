@@ -13,6 +13,7 @@
 #include "common/StringUtil.h"
 
 #if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/GSPagesPS4.h"
 #include "ps4/core/StripKickPS4.h"
 #endif
 
@@ -112,6 +113,9 @@ GSState::GSState()
 
 	memset(&m_v, 0, sizeof(m_v));
 	memset(m_mem.m_vm8, 0, m_mem.m_vmsize);
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4GSPages::ForgetAll(); // (AI-assisted) here and everywhere else that graphics memory is written
+#endif
 
 	m_v.RGBAQ.Q = 1.0f;
 
@@ -1502,18 +1506,19 @@ __forceinline bool GSState::PS4CanKickStrip(u32 vertices) const
 		GSConfig.UserHacks_Limit24BitDepth == GSLimit24BitDepth::Disabled;
 }
 
-template <bool fog>
+template <bool fog, int layout>
 void GSState::PS4KickStrip(const GIFPackedReg* RESTRICT r, const GIFPackedReg* RESTRICT r_end)
 {
 	GSVertexBuff& vertex = *m_vertex;
 	GSIndexBuff& index = *m_index;
 	PS4StripKick::Buffers b = {vertex.buff, index.buff, vertex.xy, vertex.head, vertex.tail, vertex.next, vertex.xy_tail, index.tail, temp_draw_rect};
 	const GSVector4i uv_fog = GSVector4i::zero().upl64(GSVector4i::loadl(&m_v.UV));
-	GSVector4i last[2];
+	constexpr PS4StripKick::Layout registers = static_cast<PS4StripKick::Layout>(layout);
+	GSVector4i last[2] = {GSVector4i(m_v.m[0]), GSVector4i(m_v.m[1])};
 	if (m_nativeres)
-		PS4StripKick::Run<fog, true>(b, r, r_end, m_xyof, m_context->scissor.cull, m_context->scissor.in, uv_fog, last);
+		PS4StripKick::Run<fog, true, registers>(b, r, r_end, m_xyof, m_context->scissor.cull, m_context->scissor.in, uv_fog, last);
 	else
-		PS4StripKick::Run<fog, false>(b, r, r_end, m_xyof, m_context->scissor.cull, m_context->scissor.in, uv_fog, last);
+		PS4StripKick::Run<fog, false, registers>(b, r, r_end, m_xyof, m_context->scissor.cull, m_context->scissor.in, uv_fog, last);
 	vertex.head = b.head;
 	vertex.tail = b.tail;
 	vertex.next = b.next;
@@ -1522,7 +1527,51 @@ void GSState::PS4KickStrip(const GIFPackedReg* RESTRICT r, const GIFPackedReg* R
 	temp_draw_rect = b.rect;
 	m_v.m[0] = last[0];
 	m_v.m[1] = last[1];
-	PS4StripKick::Count(PS4StripKick::s_vertices, static_cast<u32>(r_end - r) / 3);
+	PS4StripKick::Count(PS4StripKick::s_vertices, static_cast<u32>(r_end - r) / PS4StripKick::Registers(registers));
+}
+
+// (AI-assisted) The strips of a packet whose registers have no handler of their own (GIFPath::TYPE_UNKNOWN), the whole rest of the
+// tag at once. False: not such a packet, nothing done. As the handlers of the single registers do it: the first vertices go to those
+// until one has been drawn, because that is when they look for a changed draw (CheckFlushes), and until the draw has a triangle.
+bool GSState::PS4TransferStrip(const GIFPackedReg* RESTRICT r, u32 total, const GIFPath& path)
+{
+	if (!PS4StripKick::s_more || PRIM->PRIM != GS_TRIANGLESTRIP)
+		return false;
+
+	void (GSState::*kick)(const GIFPackedReg* RESTRICT, const GIFPackedReg* RESTRICT);
+	const u32 regs = path.regs.U32[0], nreg = path.nreg;
+	if (nreg == 4 && regs == (GIF_REG_STQ | GIF_REG_NOP << 8 | GIF_REG_RGBA << 16 | GIF_REG_XYZ2 << 24))
+		kick = &GSState::PS4KickStrip<false, static_cast<int>(PS4StripKick::Layout::StqNopRgbaXyz)>;
+	else if (nreg == 4 && regs == (GIF_REG_STQ | GIF_REG_NOP << 8 | GIF_REG_RGBA << 16 | GIF_REG_XYZF2 << 24))
+		kick = &GSState::PS4KickStrip<true, static_cast<int>(PS4StripKick::Layout::StqNopRgbaXyz)>;
+	else if (nreg == 2 && regs == (GIF_REG_STQ | GIF_REG_XYZ2 << 8))
+		kick = &GSState::PS4KickStrip<false, static_cast<int>(PS4StripKick::Layout::StqXyz)>;
+	else if (nreg == 2 && regs == (GIF_REG_STQ | GIF_REG_XYZF2 << 8))
+		kick = &GSState::PS4KickStrip<true, static_cast<int>(PS4StripKick::Layout::StqXyz)>;
+	else
+		return false;
+
+	PS4StripKick::Count(PS4StripKick::s_all, total / nreg);
+	const GIFPackedReg* RESTRICT const r_end = r + total;
+	bool looked = m_dirty_gs_regs == 0, usual = false; // CheckFlushes does nothing without changed registers
+	while (r < r_end)
+	{
+		if (looked && !usual && m_index->tail != 0)
+		{
+			if (PS4CanKickStrip<true>(static_cast<u32>(r_end - r) / nreg))
+			{
+				(this->*kick)(r, r_end);
+				GIFPackedRegHandlerSTQ(r_end - nreg); // the last Q stays, for the next color
+				return true;
+			}
+			usual = true;
+		}
+		for (u32 i = 0; i < nreg; i++)
+			(this->*m_fpGIFPackedRegHandlers[path.GetReg(i)])(r + i);
+		looked |= !r[nreg - 1].XYZ2.Skip(); // the same bit in XYZF2
+		r += nreg;
+	}
+	return true;
 }
 #endif
 
@@ -2492,6 +2541,9 @@ void GSState::FlushWrite()
 	}
 
 	InvalidateVideoMem(m_env.BITBLTBUF, r);
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4GSPages::Forget(m_mem.GetOffset(m_tr.m_blit.DBP, m_tr.m_blit.DBW, m_env.BITBLTBUF.DPSM), m_tr.rect); // (AI-assisted) the format that is written below
+#endif
 
 	const GSLocalMemory::writeImage wi = GSLocalMemory::m_psm[m_env.BITBLTBUF.DPSM].wi;
 
@@ -3014,6 +3066,9 @@ void GSState::Write(const u8* mem, int len)
 		{
 			// received all data in one piece, no need to buffer it
 			InvalidateVideoMem(blit, r);
+#if defined(PCSX2_PS4_VM_BOOT)
+			PS4GSPages::Forget(m_mem.GetOffset(blit.DBP, blit.DBW, blit.DPSM), m_tr.rect); // (AI-assisted)
+#endif
 
 			psm.wi(m_mem, m_tr.x, m_tr.y, mem, m_tr.total, blit, m_tr.m_pos, m_tr.m_reg);
 
@@ -3142,6 +3197,9 @@ void GSState::Move()
 
 	InvalidateLocalMem(m_env.BITBLTBUF, GSVector4i(sx, sy, sx + w, sy + h));
 	InvalidateVideoMem(m_env.BITBLTBUF, GSVector4i(dx, dy, dx + w, dy + h));
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4GSPages::Forget(m_mem.GetOffset(m_env.BITBLTBUF.DBP, m_env.BITBLTBUF.DBW, m_env.BITBLTBUF.DPSM), GSVector4i(dx, dy, dx + w, dy + h)); // (AI-assisted)
+#endif
 	const bool overlaps = m_env.BITBLTBUF.SBP == m_env.BITBLTBUF.DBP;
 	const bool intersect = overlaps && !(GSVector4i(sx, sy, sx + w, sy + h).rintersect(GSVector4i(dx, dy, dx + w, dy + h)).rempty());
 
@@ -3476,6 +3534,13 @@ void GSState::Transfer(const u8* mem, u32 size)
 						{
 							case GIFPath::TYPE_UNKNOWN:
 							{
+#if defined(PCSX2_PS4_VM_BOOT)
+								if (PS4TransferStrip(reinterpret_cast<const GIFPackedReg*>(mem), total, path)) // (AI-assisted)
+								{
+									mem += total * sizeof(GIFPackedReg);
+									break;
+								}
+#endif
 								u32 reg = 0;
 
 								do
@@ -3822,6 +3887,9 @@ int GSState::Defrost(const freezeData* fd)
 	}
 
 	ReadState(m_mem.m_vm8, data, m_mem.m_vmsize);
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4GSPages::ForgetAll();
+#endif
 
 	for (GIFPath& path : m_path)
 	{

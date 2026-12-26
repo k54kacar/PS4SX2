@@ -195,7 +195,8 @@ protected:
 #if defined(PCSX2_PS4_VM_BOOT)
 	// (AI-assisted) A packet of a triangle strip at once, see ps4/core/StripKickPS4.h.
 	template <bool auto_flush> bool PS4CanKickStrip(u32 vertices) const;
-	template <bool fog> void PS4KickStrip(const GIFPackedReg* RESTRICT r, const GIFPackedReg* RESTRICT r_end);
+	template <bool fog, int layout = 0> void PS4KickStrip(const GIFPackedReg* RESTRICT r, const GIFPackedReg* RESTRICT r_end);
+	bool PS4TransferStrip(const GIFPackedReg* RESTRICT r, u32 total, const GIFPath& path);
 #endif
 
 	// following functions need m_vt to be initialized

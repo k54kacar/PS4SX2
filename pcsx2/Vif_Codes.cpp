@@ -8,6 +8,9 @@
 #include "VUmicro.h"
 #include "Vif_Dma.h"
 #include "Vif_Dynarec.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/WaitSkipPS4.h"
+#endif
 
 #define vifOp(vifCodeName) _vifT int vifCodeName(int pass, const u32* data)
 #define pass1 if (pass == 0)
@@ -204,6 +207,9 @@ vifOp(vifCode_Flush)
 	{
 		const bool p1or2 = (gifRegs.stat.APATH != 0 && gifRegs.stat.APATH != 3);
 		vif1Regs.stat.VGW = false;
+#if defined(PCSX2_PS4_VM_BOOT)
+		PS4WaitSkip::s_vif1_flushed = true;
+#endif
 		vifFlush(idx);
 		if (gifUnit.checkPaths(1, 1, 0) || p1or2)
 		{
@@ -237,6 +243,9 @@ vifOp(vifCode_FlushA)
 		const u32 gifBusy = gifUnit.checkPaths(1, 1, 1) || (gifRegs.stat.APATH != 0);
 		//bool      doStall = false;
 		vif1Regs.stat.VGW = false;
+#if defined(PCSX2_PS4_VM_BOOT)
+		PS4WaitSkip::s_vif1_flushed = true;
+#endif
 		vifFlush(idx);
 
 		if (gifBusy)
@@ -266,6 +275,10 @@ vifOp(vifCode_FlushE)
 	vifStruct& vifX = GetVifX;
 	pass1
 	{
+#if defined(PCSX2_PS4_VM_BOOT)
+		if (idx)
+			PS4WaitSkip::s_vif1_flushed = true;
+#endif
 		vifFlush(idx);
 
 		if (vifX.waitforvu)

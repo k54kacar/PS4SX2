@@ -5,6 +5,9 @@
 #include "GS/Renderers/HW/GSHwHack.h"
 #include "GS/GSGL.h"
 #include "GS/GSUtil.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/GSPagesPS4.h"
+#endif
 
 #include <cmath>
 
@@ -1003,6 +1006,9 @@ bool GSHwHack::OI_PointListPalette(GSRendererHW& r, GSTexture* rt, GSTexture* ds
 		const u32 FBP = r.m_cached_ctx.FRAME.Block();
 		const u32 FBW = r.m_cached_ctx.FRAME.FBW;
 		GL_INS("PointListPalette - m_r = <%d, %d => %d, %d>, n_vertices = %u, FBP = 0x%x, FBW = %u", r.m_r.x, r.m_r.y, r.m_r.z, r.m_r.w, n_vertices, FBP, FBW);
+#if defined(PCSX2_PS4_VM_BOOT)
+		PS4GSPages::ForgetAll(); // (AI-assisted)
+#endif
 		const GSVertex* RESTRICT v = r.m_vertex->buff;
 		const int ox(r.m_context->XYOFFSET.OFX);
 		const int oy(r.m_context->XYOFFSET.OFY);

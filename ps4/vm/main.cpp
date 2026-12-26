@@ -35,8 +35,10 @@
 #include "ps4/core/TelemetryPS4.h"
 #include "ps4/core/LateReadBackPS4.h"
 #include "ps4/core/GSClearPS4.h"
+#include "ps4/core/GSPagesPS4.h"
 #include "ps4/core/MacroFlagsPS4.h"
 #include "ps4/core/StripKickPS4.h"
+#include "ps4/core/VifLookupPS4.h"
 #include "ps4/core/VuBlocksPS4.h"
 #include "ps4/core/VuCalcPS4.h"
 #include "ps4/core/VuFlagUsePS4.h"
@@ -649,6 +651,7 @@ static __noinline void HostPollNow()
 				rate(stats[1] - std::exchange(s_last_packets[0], stats[1])), rate(waits.vif1_in_place),
 				rate(stats[4] - std::exchange(s_last_packets[1], stats[4])),
 				rate(stats[5] - std::exchange(s_last_packets[2], stats[5])), rate(waits.vu_kicks_saved), rate(waits.vif1_packets));
+			ProbeLog("VU1 unpacks per second: after_a_flush=%.0f (of vu_unpacks)\n", rate(waits.vu_unpacks_flushed));
 			ProbeLog("Turns per second: vu0_starts=%.0f vu0_at_once=%.0f vu0_runs=%.0f iop_turns=%.0f iop_idle=%.0f\n",
 				rate(waits.vu0_starts), rate(waits.vu0_at_once), rate(waits.vu0_runs), rate(waits.iop_turns), rate(waits.iop_idle_turns));
 			if (const u32 programs = PS4VuFlags::s_programs.load(std::memory_order_relaxed))
@@ -667,6 +670,12 @@ static __noinline void HostPollNow()
 					static_cast<unsigned long long>((all - last_all) - (strips - last_strips)));
 				last_strips = strips;
 				last_all = all;
+				static u64 last_written = 0, last_skipped = 0; // see ps4/core/GSPagesPS4.h
+				const u64 written = PS4GSPages::s_written.load(std::memory_order_relaxed), skipped = PS4GSPages::s_skipped.load(std::memory_order_relaxed);
+				ProbeLog("GS pages cleared since the last line: written=%llu already_so=%llu\n", static_cast<unsigned long long>(written - last_written),
+					static_cast<unsigned long long>(skipped - last_skipped));
+				last_written = written;
+				last_skipped = skipped;
 			}
 			if (PS4WaitSkip::s_on.call_returns)
 			{
@@ -1450,6 +1459,10 @@ static void* RunVM(void*)
 		PS4StripKick::s_on = on("/data/PS4SX2/vm-no-gs-strips");
 		PS4GSClear::s_way = !on("/data/PS4SX2/vm-gs-clear-look") ? PS4GSClear::Way::Look :
 			on("/data/PS4SX2/vm-no-gs-stream-clears") ? PS4GSClear::Way::Stream : PS4GSClear::Way::Usual;
+		PS4StripKick::s_more = PS4StripKick::s_on && on("/data/PS4SX2/vm-no-gs-more-strips");
+		PS4StripKick::s_once = on("/data/PS4SX2/vm-no-gs-vertex-once");
+		PS4GSPages::s_on = PS4GSClear::s_way != PS4GSClear::Way::Usual && on("/data/PS4SX2/vm-no-gs-clear-skip");
+		PS4VifLookup::s_on = on("/data/PS4SX2/vm-no-vif-lookup");
 		PS4VuFlags::s_scans = PS4VuFlags::s_programs = PS4VuFlags::s_without = PS4VuFlags::s_branches = PS4VuFlags::s_later = 0;
 		// The ring to the VU1 thread: 16 MB, so each lap writes memory that has left the caches long ago. To try a
 		// smaller one: a file vm-vu-ring-kb with the size in KB (256 to 16384); vm-ring-prefetch asks for its lines early.
@@ -1493,6 +1506,8 @@ static void* RunVM(void*)
 		ProbeLog("VU0 flags of EE calculations: ee_flags_when_read=%s (disable with /data/PS4SX2/vm-no-macro-flag-check)\n", PS4MacroFlags::s_on ? "on" : "off");
 		ProbeLog("GS thread: gs_strips=%s gs_stream_clears=%s gs_clear_look=%s (disable with /data/PS4SX2/vm-no-gs-strips, vm-no-gs-stream-clears; vm-gs-clear-look to try)\n",
 			PS4StripKick::s_on ? "on" : "off", PS4GSClear::s_way != PS4GSClear::Way::Usual ? "on" : "off", PS4GSClear::s_way == PS4GSClear::Way::Look ? "on" : "off");
+		ProbeLog("GS thread, more: more_strips=%s vertex_once=%s clear_skip=%s vif_lookup=%s (disable with /data/PS4SX2/vm-no-gs-more-strips, vm-no-gs-vertex-once, vm-no-gs-clear-skip, vm-no-vif-lookup)\n",
+			PS4StripKick::s_more ? "on" : "off", PS4StripKick::s_once ? "on" : "off", PS4GSPages::s_on ? "on" : "off", PS4VifLookup::s_on ? "on" : "off");
 	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;

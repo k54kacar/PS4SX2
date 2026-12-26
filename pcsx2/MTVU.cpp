@@ -869,6 +869,9 @@ __noinline void VU_Thread::WaitVU() // not inline: its return address tells who 
 void VU_Thread::ExecuteVU(u32 vu_addr, u32 vif_top, u32 vif_itop, u32 fbrst)
 {
 	MTVU_LOG("MTVU - ExecuteVU!");
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4WaitSkip::s_vif1_flushed = false;
+#endif
 	Get_MTVUChanges(); // Clear any pending interrupts
 	ReserveSpace(5);
 	{
@@ -964,6 +967,9 @@ void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* dat
 	CommitWritePos();
 	OrbisDataKick(); // vk-285-90
 	m_orbis_unpacks++;
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4WaitSkip::s_count.vu_unpacks_flushed += PS4WaitSkip::s_vif1_flushed;
+#endif
 }
 
 #if defined(PCSX2_PS4_VM_BOOT)
@@ -1210,6 +1216,8 @@ void VU_Thread::PS4Vif1SimplePackets()
 		vif1.usn = static_cast<u8>(now.usn);
 		vif1.start_aligned = static_cast<u8>(now.aligned);
 		m_orbis_unpacks += now.unpacks;
+		if (PS4WaitSkip::s_vif1_flushed)
+			PS4WaitSkip::s_count.vu_unpacks_flushed += now.unpacks;
 	}
 	vif1.vifpacketsize = 0;
 	vif1.irqoffset.value = 0;
@@ -1228,6 +1236,9 @@ void VU_Thread::PS4Vif1SimplePackets()
 void VU_Thread::WriteMicroMem(u32 vu_micro_addr, const void* data, u32 size)
 {
 	MTVU_LOG("MTVU - WriteMicroMem!");
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4WaitSkip::s_vif1_flushed = true;
+#endif
 	ReserveSpace(3 + size_u32(size));
 	Write(MTVU_VU_WRITE_MICRO);
 	Write(vu_micro_addr);

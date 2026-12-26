@@ -5,6 +5,9 @@
 #include "GS/GSState.h"
 #include "GS/GSUtil.h"
 #include <cfloat>
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/StripKickPS4.h"
+#endif
 
 class CURRENT_ISA::GSVertexTraceFMM
 {
@@ -161,6 +164,44 @@ void GSVertexTraceFMM::FindMinMax(GSVertexTrace& vt, const void* vertex, const u
 		pmax = pmax.max_u32(p0.max_u32(p1));
 	};
 
+#if defined(PCSX2_PS4_VM_BOOT)
+	// (AI-assisted) In a strip most vertices are in three triangles. Triangles that follow each other in the strip have indices one
+	// higher than the last (GSState::VertexKick, StripKickPS4.h): look at the vertices of such a row one time each. The order makes
+	// no difference for a minimum or maximum. Not for flat colors, where only the last vertex of a triangle has a color.
+	if (n == 3 && (iip || !color) && PS4StripKick::s_once)
+	{
+		const GSVertex* waiting = nullptr; // processVertices takes two at a time
+		for (int i = 0; i < count;)
+		{
+			const u32 first = index[i];
+			if (index[i + 1] != first + 1 || index[i + 2] != first + 2) // not a strip
+			{
+				processVertices(v[first], v[index[i + 1]], true);
+				if (waiting)
+					processVertices(*waiting, v[index[i + 2]], true);
+				waiting = waiting ? nullptr : &v[index[i + 2]];
+				i += 3;
+				continue;
+			}
+			u32 end = first + 3;
+			for (i += 3; i < count && index[i] == end - 2 && index[i + 1] == end - 1 && index[i + 2] == end; i += 3)
+				end++;
+			u32 at = first;
+			if (waiting)
+			{
+				processVertices(*waiting, v[at++], true);
+				waiting = nullptr;
+			}
+			for (; at + 1 < end; at += 2)
+				processVertices(v[at], v[at + 1], true);
+			if (at < end)
+				waiting = &v[at];
+		}
+		if (waiting)
+			processVertices(*waiting, *waiting, true);
+	}
+	else
+#endif
 	if (n == 2)
 	{
 		for (int i = 0; i < count; i += 2)
