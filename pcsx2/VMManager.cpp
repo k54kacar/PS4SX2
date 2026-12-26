@@ -68,6 +68,7 @@
 #if !defined(PCSX2_PS4)
 #include "discord_rpc.h"
 #else
+#include "ps4/core/ThreadAffinityPS4.h"
 #include "ps4/vm/SmbPS4.h"
 #endif
 #include "fmt/format.h"
@@ -2086,6 +2087,9 @@ void VMManager::ZipSaveStateOnThread(std::unique_ptr<ArchiveEntryList> elist,
 	std::unique_ptr<SaveStateScreenshotData> screenshot, std::string filename,
 	s32 slot_for_message, std::function<void(const std::string&)> error_callback)
 {
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4ThreadAffinity::ConfineCurrentThreadToHelperCores("Save state writer"); // it starts with the EE thread's core
+#endif
 	ZipSaveState(
 		std::move(elist), std::move(screenshot), filename.c_str(), slot_for_message, std::move(error_callback));
 

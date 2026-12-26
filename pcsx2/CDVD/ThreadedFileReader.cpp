@@ -19,8 +19,11 @@
 // If buffers are smaller than that, we can't keep up with linear reads
 static constexpr u32 MINIMUM_SIZE = 128 * 1024;
 
-// PS4 port (ThreadedFileReader PS4): route CHD decompression to helper cores (0/1),
-// never EE core. Keeps Jaguar L2 for EE/GS/VU hot loops. Needs proper testing.
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/ThreadAffinityPS4.h"
+#endif
+
+// PS5 port. Empty on the PS4: there the thread chooses its cores itself, see Loop().
 void OrbisHelperThreadAdd(pthread_t thread);
 void OrbisHelperThreadRemove(pthread_t thread);
 
@@ -65,6 +68,11 @@ size_t ThreadedFileReader::CopyBlocks(void* dst, const void* src, size_t size) c
 void ThreadedFileReader::Loop()
 {
 	Threading::SetNameOfCurrentThread("ISO Decompress");
+#if defined(PCSX2_PS4_VM_BOOT)
+	// (AI-assisted) It starts with the EE thread's core, and there it only ran while the EE thread waited for something.
+	// With hardly any waits left in 24 The Game, reads from the network took up to 4 seconds.
+	PS4ThreadAffinity::ConfineCurrentThreadToHelperCores("Game file reader");
+#endif
 
 	std::unique_lock<std::mutex> lock(m_mtx);
 
