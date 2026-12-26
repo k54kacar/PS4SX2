@@ -434,7 +434,8 @@ public:
 		}
 
 		gprMap[RTEXTPTR.GetId()].usable = !xGetTextPtr();
-		gprMap[RFASTMEMBASE.GetId()].usable = !cop2mode || !CHECK_FASTMEM;
+		// (AI-assisted) The same register: gprVUMem for VU1's programs.
+		gprMap[RFASTMEMBASE.GetId()].usable = cop2mode ? !CHECK_FASTMEM : !(index == 1 && mVUcalc(mem_base));
 	}
 
 	int getXmmCount()
@@ -480,9 +481,12 @@ public:
 	{
 		int count = 0;
 
+		// (AI-assisted) This has always counted the registers that are not usable: 8, which happened to be the number of the others too.
+		// With gprVUMem that would be 9 and 7.
+		const bool usable = index == 1 && mVUcalc(mem_base);
 		for (int i = 0; i < gprTotal; i++)
 		{
-			if (!gprMap[i].usable && (gprMap[i].VIreg < 0))
+			if (gprMap[i].usable == usable && (gprMap[i].VIreg < 0))
 				count++;
 		}
 
@@ -1156,6 +1160,14 @@ public:
 			xMOVSX(xRegister32(reg), xRegister16(srcreg));
 		else
 			xMOVZX(xRegister32(reg), xRegister16(srcreg));
+		clearNeeded(srcreg);
+	}
+
+	// (AI-assisted) reg = VI register + add, for an address of which only the lowest 16 bits count: the others can be anything.
+	void moveVIToGPRplus(const xRegister32& reg, int vi, s32 add)
+	{
+		const xRegister32& srcreg = allocGPR(vi);
+		xLEA(reg, ptr[xAddressReg(srcreg) + add], true); // true: one instruction, not a copy and an ADD
 		clearNeeded(srcreg);
 	}
 };

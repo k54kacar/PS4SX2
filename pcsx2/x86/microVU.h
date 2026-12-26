@@ -17,11 +17,18 @@
 #include "iR5900.h"
 #include "R5900OpcodeTables.h"
 #include "common/emitter/x86emitter.h"
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/VuCalcPS4.h" // microVU_IR.h needs it
+#define mVUcalc(part) (PS4VuCalc::s_on.part) // (AI-assisted)
+#else
+#define mVUcalc(part) false
+#endif
 #include "microVU_Misc.h"
 #include "microVU_IR.h"
 #include "microVU_Profiler.h"
 #include "common/Perf.h"
 #if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/MacroFlagsPS4.h"
 #include "ps4/core/VuBlocksPS4.h"
 #include "ps4/core/VuFlagUsePS4.h"
 #include "ps4/core/WaitSkipPS4.h"
@@ -147,6 +154,7 @@ struct microVU
 	u32 totalCycles;  // Total Cycles that mVU is expected to run for
 	s32 cycles;       // Cycles Counter
 	u32 compileDepth; // PS5 port: mVUcompile nesting; the outermost one sets and saves the emitter pointers
+	s32 signOfI;      // (AI-assisted) Second pass: I was set in this block and is 1: positive, -1: negative. 0: not known
 #ifdef ORBIS_MVU_ENTRY_CACHE
 	// PS5 port (vk-285-11): mVUexecute's recent program/block lookups (microVU_Execute.inl). A lookup
 	// walks the quick table, the program's block array and the block manager's variants: cold cache

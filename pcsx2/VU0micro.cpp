@@ -8,6 +8,7 @@
 #include "VUmicro.h"
 
 #if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/MacroFlagsPS4.h"
 #include "ps4/core/WaitSkipPS4.h"
 #endif
 
@@ -47,6 +48,16 @@ void vu0ExecMicro(u32 addr) {
 		DevCon.Warning("vu0ExecMicro > Stalling for previous microprogram to finish");
 		vu0Finish();
 	}
+
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+	// (AI-assisted) A program that may read the flags of the EE's calculations: from now on they are all made (MacroFlagsPS4.h).
+	if (!EmuConfig.Speedhacks.vuFlagHack && PS4MacroFlags::ProgramNeedsAll(VU0.Micro, VU0_PROGSIZE))
+	{
+		PS4MacroFlags::NeedAll(1);
+		Console.WriteLn("EE rec: a VU0 program reads flags; from now on all of them are made");
+		Cpu->Reset(); // the EE's translated code, at the end of the block that runs now
+	}
+#endif
 
 	// Need to copy the clip flag back to the interpreter in case COP2 has edited it
 	const u32 CLIP = VU0.VI[REG_CLIP_FLAG].UL;

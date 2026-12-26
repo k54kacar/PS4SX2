@@ -1148,6 +1148,31 @@ mVUop(mVU_MTIR)
 // ILW/ILWR
 //------------------------------------------------------------------
 
+// gprT1 = VI register + Imm11, for mVUaddrFix
+static void mVUloadImm11Addr(mV, int vi)
+{
+	if (mVUmemInReg(mVU) && vi && _Imm11_ && !EmuConfig.Gamefixes.IbitHack) // (AI-assisted) mVUaddrFix keeps 10 bits for VU1
+	{
+		mVU.regAlloc->moveVIToGPRplus(gprT1, vi, _Imm11_);
+		return;
+	}
+
+	mVU.regAlloc->moveVIToGPR(gprT1, vi);
+	if (!EmuConfig.Gamefixes.IbitHack)
+	{
+		if (_Imm11_ != 0)
+			xADD(gprT1, _Imm11_);
+	}
+	else
+	{
+		mVUloadCurI(mVU, gprT2); // vk-285-109
+		xSHL(gprT2, 21);
+		xSAR(gprT2, 21);
+
+		xADD(gprT1, gprT2);
+	}
+}
+
 mVUop(mVU_ILW)
 {
 	pass1
@@ -1160,29 +1185,15 @@ mVUop(mVU_ILW)
 	}
 	pass2
 	{
-		void* ptr = mVU.regs().Mem + offsetSS;
 		std::optional<xAddressVoid> optaddr(EmuConfig.Gamefixes.IbitHack ? std::nullopt : mVUoptimizeConstantAddr(mVU, _Is_, _Imm11_, offsetSS));
 		if (!optaddr.has_value())
 		{
-			mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
-			if (!EmuConfig.Gamefixes.IbitHack)
-			{
-				if (_Imm11_ != 0)
-					xADD(gprT1, _Imm11_);
-			}
-			else
-			{
-				mVUloadCurI(mVU, gprT2); // vk-285-109
-				xSHL(gprT2, 21);
-				xSAR(gprT2, 21);
-
-				xADD(gprT1, gprT2);
-			}
+			mVUloadImm11Addr(mVU, _Is_);
 			mVUaddrFix(mVU, gprT1q, gprT2q, true);
 		}
 
 		const xRegister32& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
-		xMOVZX(regT, ptr16[optaddr.has_value() ? optaddr.value() : xComplexAddress(gprT2q, ptr, gprT1q)]);
+		xMOVZX(regT, ptr16[optaddr.has_value() ? optaddr.value() : mVUmemAddr(mVU, offsetSS, gprT1q)]);
 		mVU.regAlloc->clearNeeded(regT);
 		mVU.profiler.EmitOp(opILW);
 	}
@@ -1208,13 +1219,15 @@ mVUop(mVU_ILWR)
 			mVUaddrFix(mVU, gprT1q, gprT2q, true);
 
 			const xRegister32& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
-			xMOVZX(regT, ptr16[xComplexAddress(gprT2q, ptr, gprT1q)]);
+			xMOVZX(regT, ptr16[mVUmemAddr(mVU, offsetSS, gprT1q)]);
 			mVU.regAlloc->clearNeeded(regT);
 		}
 		else
 		{
 			const xRegister32& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
-			if ((sptr)ptr != (s32)(sptr)ptr)
+			if (mVUmemInReg(mVU))
+				xMOVZX(regT, ptr16[mVUmemAddr(mVU, offsetSS, xEmptyReg)]);
+			else if ((sptr)ptr != (s32)(sptr)ptr)
 			{
 				// PS5 port (vk-285-83): VU memory lives above 4GB here, and ptr16[ptr] is emitted as a
 				// disp32 absolute address, truncated ("[sibwarn] TRUNCATED absolute memref" in boot.log).
@@ -1252,26 +1265,13 @@ mVUop(mVU_ISW)
 		std::optional<xAddressVoid> optaddr(EmuConfig.Gamefixes.IbitHack ? std::nullopt : mVUoptimizeConstantAddr(mVU, _Is_, _Imm11_, 0));
 		if (!optaddr.has_value())
 		{
-			mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
-			if (!EmuConfig.Gamefixes.IbitHack)
-			{
-				if (_Imm11_ != 0)
-					xADD(gprT1, _Imm11_);
-			}
-			else
-			{
-				mVUloadCurI(mVU, gprT2); // vk-285-109
-				xSHL(gprT2, 21);
-				xSAR(gprT2, 21);
-
-				xADD(gprT1, gprT2);
-			}
+			mVUloadImm11Addr(mVU, _Is_);
 			mVUaddrFix(mVU, gprT1q, gprT2q);
 		}
 
 		// If regT is dirty, the high bits might not be zero.
 		const xRegister32& regT = mVU.regAlloc->allocGPR(_It_, -1, false, true);
-		const xAddressVoid ptr(optaddr.has_value() ? optaddr.value() : xComplexAddress(gprT2q, mVU.regs().Mem, gprT1q));
+		const xAddressVoid ptr(optaddr.has_value() ? optaddr.value() : mVUmemAddr(mVU, 0, gprT1q));
 		if (_X) xMOV(ptr32[ptr], regT);
 		if (_Y) xMOV(ptr32[ptr + 4], regT);
 		if (_Z) xMOV(ptr32[ptr + 8], regT);
@@ -1301,7 +1301,14 @@ mVUop(mVU_ISWR)
 			is = gprT1q;
 		}
 		const xRegister32& regT = mVU.regAlloc->allocGPR(_It_, -1, false, true);
-		if (!is.IsEmpty() && (sptr)base != (s32)(sptr)base)
+		if (mVUmemInReg(mVU))
+		{
+			if (_X) xMOV(ptr32[mVUmemAddr(mVU, 0, is)], regT);
+			if (_Y) xMOV(ptr32[mVUmemAddr(mVU, 4, is)], regT);
+			if (_Z) xMOV(ptr32[mVUmemAddr(mVU, 8, is)], regT);
+			if (_W) xMOV(ptr32[mVUmemAddr(mVU, 12, is)], regT);
+		}
+		else if (!is.IsEmpty() && (sptr)base != (s32)(sptr)base)
 		{
 			int register_offset = -1;
 			auto writeBackAt = [&](int offset) {
@@ -1355,25 +1362,12 @@ mVUop(mVU_LQ)
 		const std::optional<xAddressVoid> optaddr(EmuConfig.Gamefixes.IbitHack ? std::nullopt : mVUoptimizeConstantAddr(mVU, _Is_, _Imm11_, 0));
 		if (!optaddr.has_value())
 		{
-			mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
-			if (!EmuConfig.Gamefixes.IbitHack)
-			{
-				if (_Imm11_ != 0)
-					xADD(gprT1, _Imm11_);
-			}
-			else
-			{
-				mVUloadCurI(mVU, gprT2); // vk-285-109
-				xSHL(gprT2, 21);
-				xSAR(gprT2, 21);
-
-				xADD(gprT1, gprT2);
-			}
+			mVUloadImm11Addr(mVU, _Is_);
 			mVUaddrFix(mVU, gprT1q, gprT2q, true);
 		}
 
 		const xmm& Ft = mVU.regAlloc->allocReg(-1, _Ft_, _X_Y_Z_W);
-		mVUloadReg(Ft, optaddr.has_value() ? optaddr.value() : xComplexAddress(gprT2q, mVU.regs().Mem, gprT1q), _X_Y_Z_W);
+		mVUloadReg(Ft, optaddr.has_value() ? optaddr.value() : mVUmemAddr(mVU, 0, gprT1q), _X_Y_Z_W);
 		mVU.regAlloc->clearNeeded(Ft);
 		mVU.profiler.EmitOp(opLQ);
 	}
@@ -1385,7 +1379,7 @@ mVUop(mVU_LQD)
 	pass1 { mVUanalyzeLQ(mVU, _Ft_, _Is_, true); }
 	pass2
 	{
-		void* ptr = mVU.regs().Mem;
+		s32 add = 0;
 		xAddressReg is = xEmptyReg;
 		if (_Is_ || isVU0) // Access VU1 regs mem-map in !_Is_ case
 		{
@@ -1398,22 +1392,12 @@ mVUop(mVU_LQD)
 		}
 		else
 		{
-			ptr = (void*)((sptr)ptr + (0xffff & (mVU.microMemSize - 8)));
+			add = 0xffff & (mVU.microMemSize - 8);
 		}
 		if (!mVUlow.noWriteVF)
 		{
 			const xmm& Ft = mVU.regAlloc->allocReg(-1, _Ft_, _X_Y_Z_W);
-			if (is.IsEmpty())
-			{
-				// Orbis: ptr lives above 4GB; absolute would truncate.
-				// movabs to rcx (gprT2q free here, SIB-safe) and use [rcx].
-				xMOV64(gprT2q, (sptr)ptr);
-				mVUloadReg(Ft, xAddressVoid(gprT2q), _X_Y_Z_W);
-			}
-			else
-			{
-				mVUloadReg(Ft, xComplexAddress(gprT2q, ptr, is), _X_Y_Z_W);
-			}
+			mVUloadReg(Ft, mVUmemAddr(mVU, add, is), _X_Y_Z_W);
 			mVU.regAlloc->clearNeeded(Ft);
 		}
 		mVU.profiler.EmitOp(opLQD);
@@ -1426,7 +1410,6 @@ mVUop(mVU_LQI)
 	pass1 { mVUanalyzeLQ(mVU, _Ft_, _Is_, true); }
 	pass2
 	{
-		void* ptr = mVU.regs().Mem;
 		xAddressReg is = xEmptyReg;
 		if (_Is_)
 		{
@@ -1440,15 +1423,7 @@ mVUop(mVU_LQI)
 		if (!mVUlow.noWriteVF)
 		{
 			const xmm& Ft = mVU.regAlloc->allocReg(-1, _Ft_, _X_Y_Z_W);
-			if (is.IsEmpty())
-			{
-				// Orbis: ptr lives above 4GB; absolute would truncate.
-				// movabs to rcx (gprT2q free here, SIB-safe) and use [rcx].
-				xMOV64(gprT2q, (sptr)ptr);
-				mVUloadReg(Ft, xAddressVoid(gprT2q), _X_Y_Z_W);
-			}
-			else
-				mVUloadReg(Ft, xComplexAddress(gprT2q, ptr, is), _X_Y_Z_W);
+			mVUloadReg(Ft, mVUmemAddr(mVU, 0, is), _X_Y_Z_W);
 			mVU.regAlloc->clearNeeded(Ft);
 		}
 		mVU.profiler.EmitOp(opLQI);
@@ -1468,25 +1443,12 @@ mVUop(mVU_SQ)
 		const std::optional<xAddressVoid> optptr(EmuConfig.Gamefixes.IbitHack ? std::nullopt : mVUoptimizeConstantAddr(mVU, _It_, _Imm11_, 0));
 		if (!optptr.has_value())
 		{
-			mVU.regAlloc->moveVIToGPR(gprT1, _It_);
-			if (!EmuConfig.Gamefixes.IbitHack)
-			{
-				if (_Imm11_ != 0)
-					xADD(gprT1, _Imm11_);
-			}
-			else
-			{
-				mVUloadCurI(mVU, gprT2); // vk-285-109
-				xSHL(gprT2, 21);
-				xSAR(gprT2, 21);
-
-				xADD(gprT1, gprT2);
-			}
+			mVUloadImm11Addr(mVU, _It_);
 			mVUaddrFix(mVU, gprT1q, gprT2q);
 		}
 
 		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _XYZW_PS ? -1 : 0, _X_Y_Z_W);
-		mVUsaveReg(Fs, optptr.has_value() ? optptr.value() : xComplexAddress(gprT2q, mVU.regs().Mem, gprT1q), _X_Y_Z_W, 1);
+		mVUsaveReg(Fs, optptr.has_value() ? optptr.value() : mVUmemAddr(mVU, 0, gprT1q), _X_Y_Z_W, 1);
 		mVU.regAlloc->clearNeeded(Fs);
 		mVU.profiler.EmitOp(opSQ);
 	}
@@ -1498,7 +1460,7 @@ mVUop(mVU_SQD)
 	pass1 { mVUanalyzeSQ(mVU, _Fs_, _It_, true); }
 	pass2
 	{
-		void* ptr = mVU.regs().Mem;
+		s32 add = 0;
 		xAddressReg it = xEmptyReg;
 		if (_It_ || isVU0) // Access VU1 regs mem-map in !_It_ case
 		{
@@ -1511,18 +1473,10 @@ mVUop(mVU_SQD)
 		}
 		else
 		{
-			ptr = (void*)((sptr)ptr + (0xffff & (mVU.microMemSize - 8)));
+			add = 0xffff & (mVU.microMemSize - 8);
 		}
 		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _XYZW_PS ? -1 : 0, _X_Y_Z_W);
-		if (it.IsEmpty())
-		{
-			// Orbis: ptr lives above 4GB; absolute would truncate.
-			// movabs to rcx (gprT2q free here, SIB-safe) and use [rcx].
-			xMOV64(gprT2q, (sptr)ptr);
-			mVUsaveReg(Fs, xAddressVoid(gprT2q), _X_Y_Z_W, 1);
-		}
-		else
-			mVUsaveReg(Fs, xComplexAddress(gprT2q, ptr, it), _X_Y_Z_W, 1);
+		mVUsaveReg(Fs, mVUmemAddr(mVU, add, it), _X_Y_Z_W, 1);
 		mVU.regAlloc->clearNeeded(Fs);
 		mVU.profiler.EmitOp(opSQD);
 	}
@@ -1534,7 +1488,6 @@ mVUop(mVU_SQI)
 	pass1 { mVUanalyzeSQ(mVU, _Fs_, _It_, true); }
 	pass2
 	{
-		void* ptr = mVU.regs().Mem;
 		if (_It_)
 		{
 			const xRegister32& regT = mVU.regAlloc->allocGPR(_It_, _It_, mVUlow.backupVI);
@@ -1544,15 +1497,7 @@ mVUop(mVU_SQI)
 			mVUaddrFix(mVU, gprT1q, gprT2q);
 		}
 		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _XYZW_PS ? -1 : 0, _X_Y_Z_W);
-		if (_It_)
-			mVUsaveReg(Fs, xComplexAddress(gprT2q, ptr, gprT1q), _X_Y_Z_W, 1);
-		else
-		{
-			// Orbis: ptr lives above 4GB; absolute would truncate.
-			// movabs to rcx (gprT2q free here, SIB-safe) and use [rcx].
-			xMOV64(gprT2q, (sptr)ptr);
-			mVUsaveReg(Fs, xAddressVoid(gprT2q), _X_Y_Z_W, 1);
-		}
+		mVUsaveReg(Fs, _It_ ? mVUmemAddr(mVU, 0, gprT1q) : mVUmemAddr(mVU, 0, xEmptyReg), _X_Y_Z_W, 1);
 		mVU.regAlloc->clearNeeded(Fs);
 		mVU.profiler.EmitOp(opSQI);
 	}
@@ -2028,12 +1973,27 @@ mVUop(mVU_BAL)
 	pass3 { mVUlog("BAL vi%02d [<a href=\"#addr%04x\">%04x</a>]", _Ft_, branchAddr(mVU), branchAddr(mVU)); }
 }
 
+// (AI-assisted) IBEQ and IBNE with VI00: the other register is the result (VuCalcPS4.h). Only its lowest 16 bits are looked at.
+static bool mVUisZeroTest(mV)
+{
+	if (!mVUcalc(short_tests) || mVUlow.memReadIs || mVUlow.memReadIt || (_Is_ && _It_))
+		return false;
+
+	const xRegister32& reg = mVU.regAlloc->allocGPR(_Is_ ? _Is_ : _It_);
+	xMOV(ptr32[&mVU.branch], reg);
+	mVU.regAlloc->clearNeeded(reg);
+	return true;
+}
+
 mVUop(mVU_IBEQ)
 {
 	setBranchA(mX, 3, 0);
 	pass1 { mVUanalyzeCondBranch2(mVU, _Is_, _It_); }
 	pass2
 	{
+		if (!isBadOrEvil && mVUisZeroTest(mVU))
+			return;
+
 		if (mVUlow.memReadIs)
 			xMOV(gprT1, ptr32[&mVU.VIbackup]);
 		else
@@ -2139,6 +2099,9 @@ mVUop(mVU_IBNE)
 	pass1 { mVUanalyzeCondBranch2(mVU, _Is_, _It_); }
 	pass2
 	{
+		if (!isBadOrEvil && mVUisZeroTest(mVU))
+			return;
+
 		if (mVUlow.memReadIs)
 			xMOV(gprT1, ptr32[&mVU.VIbackup]);
 		else

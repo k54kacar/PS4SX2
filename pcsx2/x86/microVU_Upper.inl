@@ -242,6 +242,14 @@ static void setupFtReg(microVU& mVU, xmm& Ft, xmm& tempFt, int opCase, int clamp
 	}
 }
 
+// (AI-assisted) For MAX and MINI: the sign of one of the two sources, if it is known now. VF00 is 0, 0, 0, 1.
+static int mVUknownSign(mV, int opCase)
+{
+	if (opCase == 3 && mVU.signOfI)
+		return mVU.signOfI;
+	return (((opCase == 1 || opCase == 2) && !_Ft_) || !_Fs_) ? 1 : 0;
+}
+
 // Normal FMAC Opcodes
 static void mVU_FMACa(microVU& mVU, int recPass, int opCase, int opType, bool isACC, microOpcode opEnum, int clampType)
 {
@@ -269,8 +277,10 @@ static void mVU_FMACa(microVU& mVU, int recPass, int opCase, int opType, bool is
 		if (clampType & cFt) mVUclamp2(mVU, Ft, xEmptyReg, _X_Y_Z_W);
 		if (clampType & cFs) mVUclamp2(mVU, Fs, xEmptyReg, _X_Y_Z_W);
 
-		if (_XYZW_SS) SSE_SS[opType](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
-		else          SSE_PS[opType](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
+		if ((opType == 3 || opType == 4) && mVUcalc(min_max) && x86Emitter::use_avx && !g_orbis_vu_fast_minmax.load(std::memory_order_relaxed))
+			MIN_MAX_exact(mVU, Fs, Ft, opType == 4, mVUknownSign(mVU, opCase));
+		else if (_XYZW_SS) SSE_SS[opType](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
+		else               SSE_PS[opType](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
 
 		if (isACC)
 		{

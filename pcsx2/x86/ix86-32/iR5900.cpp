@@ -27,6 +27,7 @@
 #include "common/FastJmp.h"
 #include "common/HeapArray.h"
 #include "common/Perf.h"
+#include "ps4/core/MacroFlagsPS4.h"
 #include "ps4/core/RecTimesPS4.h"
 #if defined(PCSX2_PS4_VM_BOOT)
 #include "ps4/core/SMCCheckPS4.h"
@@ -3485,6 +3486,19 @@ StartRecomp:
 
 		if (EmuConfig.Speedhacks.vuFlagHack)
 			COP2FlagHackPass().Run(startpc, s_nEndBlock, s_pInstCache + 1);
+		else if (PS4MacroFlags::LeaveOut()) // (AI-assisted) MacroFlagsPS4.h
+		{
+			if (COP2LastFlagsPass::NeedsAll(startpc, s_nEndBlock))
+			{
+				// Everything again, this block first, now with all flags. Nothing of this block has been used yet.
+				PS4MacroFlags::NeedAll(startpc);
+				Console.WriteLn("EE rec: %08x uses VU0's status flags; from now on all of them are made", startpc);
+				eeRecNeedsReset = true;
+				recRecompile(startpc);
+				return;
+			}
+			COP2LastFlagsPass().Run(startpc, s_nEndBlock, s_pInstCache + 1);
+		}
 	}
 
 #ifdef DUMP_BLOCKS

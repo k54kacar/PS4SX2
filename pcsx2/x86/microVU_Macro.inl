@@ -20,8 +20,29 @@ using namespace R5900::Dynarec;
 // we enter micro mode, they will get overriden otherwise...
 #define FLUSH_FOR_POSSIBLE_MICRO_EXEC (FLUSH_FREE_XMM | FLUSH_FREE_VU0)
 
+// Has a pass over the block (iR5900Analysis.cpp) worked out which flags are needed?
+static bool macroFlagsChecked()
+{
+#if defined(PCSX2_PS4_VM_BOOT)
+	return CHECK_VU_FLAGHACK || PS4MacroFlags::LeaveOut(); // (AI-assisted) MacroFlagsPS4.h
+#else
+	return CHECK_VU_FLAGHACK;
+#endif
+}
+
 void setupMacroOp(int mode, const char* opName)
 {
+	const bool checked = macroFlagsChecked();
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (mode & 0x10 && checked && !CHECK_VU_FLAGHACK)
+	{
+		const bool made = g_pCurInstInfo->info & (EEINST_COP2_STATUS_FLAG | EEINST_COP2_MAC_FLAG);
+		(made ? PS4MacroFlags::s_made : PS4MacroFlags::s_left_out).fetch_add(1, std::memory_order_relaxed);
+	}
+#endif
+
+	microVU0.signOfI = 0;
+
 	// Set up reg allocation
 	microVU0.regAlloc->reset(true);
 
@@ -39,28 +60,28 @@ void setupMacroOp(int mode, const char* opName)
 	{
 		xMOVSSZX(xmmPQ, ptr32[&vu0Regs.VI[REG_Q].UL]);
 	}
-	if (mode & 0x08 && (!CHECK_VU_FLAGHACK || g_pCurInstInfo->info & EEINST_COP2_CLIP_FLAG)) // Clip Instruction
+	if (mode & 0x08 && (!checked || g_pCurInstInfo->info & EEINST_COP2_CLIP_FLAG)) // Clip Instruction
 	{
 		microVU0.prog.IRinfo.info[0].cFlag.write     = 0xff;
 		microVU0.prog.IRinfo.info[0].cFlag.lastWrite = 0xff;
 	}
-	if (mode & 0x10 && (!CHECK_VU_FLAGHACK || g_pCurInstInfo->info & EEINST_COP2_STATUS_FLAG)) // Update Status Flag
+	if (mode & 0x10 && (!checked || g_pCurInstInfo->info & EEINST_COP2_STATUS_FLAG)) // Update Status Flag
 	{
 		microVU0.prog.IRinfo.info[0].sFlag.doFlag      = true;
 		microVU0.prog.IRinfo.info[0].sFlag.doNonSticky = true;
 		microVU0.prog.IRinfo.info[0].sFlag.write       = 0;
 		microVU0.prog.IRinfo.info[0].sFlag.lastWrite   = 0;
 	}
-	if (mode & 0x10 && (!CHECK_VU_FLAGHACK || g_pCurInstInfo->info & EEINST_COP2_MAC_FLAG)) // Update Mac Flags
+	if (mode & 0x10 && (!checked || g_pCurInstInfo->info & EEINST_COP2_MAC_FLAG)) // Update Mac Flags
 	{
 		microVU0.prog.IRinfo.info[0].mFlag.doFlag      = true;
 		microVU0.prog.IRinfo.info[0].mFlag.write       = 0xff;
 	}
-	if (mode & 0x10 && (!CHECK_VU_FLAGHACK || g_pCurInstInfo->info & (EEINST_COP2_STATUS_FLAG | EEINST_COP2_DENORMALIZE_STATUS_FLAG)))
+	if (mode & 0x10 && (!checked || g_pCurInstInfo->info & (EEINST_COP2_STATUS_FLAG | EEINST_COP2_DENORMALIZE_STATUS_FLAG)))
 	{
 		_freeX86reg(gprF0);
 
-		if (!CHECK_VU_FLAGHACK || (g_pCurInstInfo->info & EEINST_COP2_DENORMALIZE_STATUS_FLAG))
+		if (!checked || (g_pCurInstInfo->info & EEINST_COP2_DENORMALIZE_STATUS_FLAG))
 		{
 			// flags are normalized, so denormalize before running the first instruction
 			mVUallocSFLAGd(&vu0Regs.VI[REG_STATUS_FLAG].UL, gprF0, eax, ecx);
@@ -72,10 +93,14 @@ void setupMacroOp(int mode, const char* opName)
 			xMOV(gprF0, ptr32[&vuRegs->VI[REG_STATUS_FLAG].UL]);
 		}
 	}
+
+	xCopyFold(mVUcalc(copy_fold)); // (AI-assisted) VuCalcPS4.h
 }
 
 void endMacroOp(int mode)
 {
+	xCopyFold(false);
+
 	if (mode & 0x02) // Q-Reg was Written To
 	{
 		xMOVSS(ptr32[&vu0Regs.VI[REG_Q].UL], xmmPQ);
@@ -85,7 +110,8 @@ void endMacroOp(int mode)
 
 	if (mode & 0x10)
 	{
-		if (!CHECK_VU_FLAGHACK || g_pCurInstInfo->info & EEINST_COP2_NORMALIZE_STATUS_FLAG)
+		const bool checked = macroFlagsChecked();
+		if (!checked || g_pCurInstInfo->info & EEINST_COP2_NORMALIZE_STATUS_FLAG)
 		{
 			// Normalize
 			mVUallocSFLAGc(eax, gprF0, 0);

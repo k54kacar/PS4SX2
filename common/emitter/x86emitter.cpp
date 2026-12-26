@@ -55,6 +55,7 @@
 thread_local u8* x86Ptr;
 thread_local u8* xTextPtr;
 thread_local XMMSSEType g_xmmtypes[iREGCNT_XMM] = {XMMT_INT};
+thread_local xLastCopy g_last_copy;
 #endif
 
 bool x86Emitter::use_avx;
@@ -697,6 +698,7 @@ const xRegister32
 	__emitinline void xSetPtr(void* ptr)
 	{
 		x86Ptr = (u8*)ptr;
+		g_last_copy.start = nullptr;
 	}
 
 	// Assigns the current emitter text base address.
@@ -710,7 +712,15 @@ const xRegister32
 	// a need to change the storage class system for the x86Ptr 'under the hood.'
 	__emitinline u8* xGetPtr()
 	{
+		// (AI-assisted) This place can become the target of a jump, so what stands before it has to stay (xCopyFold).
+#if defined(PCSX2_PS4_VM_BOOT_JIT)
+		OrbisJitThreadState& state = GetOrbisJitThreadState(); // looked up once: this function is called a lot
+		state.last_copy.start = nullptr;
+		return state.code_ptr;
+#else
+		g_last_copy.start = nullptr;
 		return x86Ptr;
+#endif
 	}
 
 	// Retrieves the current emitter text base address.
@@ -748,7 +758,7 @@ const xRegister32
 	__emitinline u8* xGetAlignedCallTarget()
 	{
 		xAlignCallTarget();
-		return x86Ptr;
+		return xGetPtr();
 	}
 
 	__emitinline void xAdvancePtr(uint bytes)

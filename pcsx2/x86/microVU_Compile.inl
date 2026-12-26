@@ -138,6 +138,7 @@ void doIbit(mV)
 		{
 			mVUloadCurI(mVU, gprT1); // vk-285-109
 			xMOV(ptr32[&mVU.getVI(REG_I)], gprT1);
+			mVU.signOfI = 0;
 		}
 		else
 		{
@@ -151,6 +152,7 @@ void doIbit(mV)
 				tempI = curI;
 
 			xMOV(ptr32[&mVU.getVI(REG_I)], tempI);
+			mVU.signOfI = (tempI & 0x7f800000) == 0x7f800000 ? 0 : (tempI >> 31) ? -1 : 1; // (AI-assisted) clamping can change a NaN's sign
 		}
 		incPC(1);
 	}
@@ -195,6 +197,7 @@ void doSwapOp(mV)
 
 void mVUexecuteInstruction(mV)
 {
+	xCopyFold(mVUcalc(copy_fold)); // (AI-assisted) VuCalcPS4.h
 	if (mVUlow.isNOP)
 	{
 		incPC(1);
@@ -215,6 +218,7 @@ void mVUexecuteInstruction(mV)
 	}
 
 	flushRegs(mVU);
+	xCopyFold(false);
 }
 
 //------------------------------------------------------------------
@@ -889,6 +893,7 @@ static void* mVUcompileBlock(microVU& mVU, u32 startPC, uptr pState)
 	iPC = mVUstartPC;
 	setCode();
 	mVUbranch = 0;
+	mVU.signOfI = 0;
 	u32 x = 0;
 
 	mvuPreloadRegisters(mVU, endCount);

@@ -85,7 +85,7 @@ emitterT void x86SetPtr(u8* ptr)
 //
 void x86SetJ8(u8* j8)
 {
-	u32 jump = (x86Ptr - j8) - 1;
+	u32 jump = (xGetPtr() - j8) - 1; // (AI-assisted) not x86Ptr: xCopyFold has to know that something jumps here
 
 	if (jump > 0x7f)
 	{
@@ -97,7 +97,7 @@ void x86SetJ8(u8* j8)
 
 void x86SetJ8A(u8* j8)
 {
-	u32 jump = (x86Ptr - j8) - 1;
+	u32 jump = (xGetPtr() - j8) - 1; // (AI-assisted) not x86Ptr: xCopyFold has to know that something jumps here
 
 	if (jump > 0x7f)
 	{
@@ -123,7 +123,7 @@ void x86SetJ8A(u8* j8)
 ////////////////////////////////////////////////////
 emitterT void x86SetJ32(u32* j32)
 {
-	*j32 = (x86Ptr - (u8*)j32) - 4;
+	*j32 = (xGetPtr() - (u8*)j32) - 4; // as in x86SetJ8
 }
 
 emitterT void x86SetJ32A(u32* j32)

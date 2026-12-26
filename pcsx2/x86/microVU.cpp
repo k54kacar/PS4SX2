@@ -85,6 +85,10 @@ void mVUreset(microVU& mVU, bool resetReserve)
 	mVU.prog.total    =  0;
 	mVU.prog.curFrame =  0;
 	mVU.prog.statusUse = -1; // unknown
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (!mVU.index)
+		PS4MacroFlags::s_vu0_seen = false;
+#endif
 
 	// Setup Dynarec Cache Limits for Each Program
 	mVUsetLimits(mVU);
@@ -135,6 +139,10 @@ __fi void mVUclear(mV, u32 addr, u32 size)
 	mVU.entryCacheGeneration++; // PS5 port (vk-285-11): mVUexecute's lookup cache
 #endif
 	mVU.prog.statusUse = -1; // unknown: the program memory changes
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (!mVU.index)
+		PS4MacroFlags::s_vu0_seen = false; // (AI-assisted) MacroFlagsPS4.h
+#endif
 	if (!mVU.prog.cleared)
 	{
 		mVU.prog.cleared = 1; // Next execution searches/creates a new microprogram

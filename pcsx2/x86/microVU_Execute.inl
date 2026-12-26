@@ -79,6 +79,8 @@ void mVUdispatcherAB(mV)
 		xMOV(gprF1, ptr32[&mVU.regs().micro_statusflags[1]]);
 		xMOV(gprF2, ptr32[&mVU.regs().micro_statusflags[2]]);
 		xMOV(gprF3, ptr32[&mVU.regs().micro_statusflags[3]]);
+		if (mVUmemInReg(mVU))
+			xMOV64(gprVUMem, (sptr)mVU.regs().Mem); // (AI-assisted) no program changes it, and C++ functions keep it
 
 		// Jump to Recompiled Code Block
 		if (short_route) xJMP(arg1reg); // nothing above touches it
@@ -120,6 +122,8 @@ void mVUdispatcherCD(mV)
 		xMOV(gprF1, ptr32[&mVU.regs().micro_statusflags[1]]);
 		xMOV(gprF2, ptr32[&mVU.regs().micro_statusflags[2]]);
 		xMOV(gprF3, ptr32[&mVU.regs().micro_statusflags[3]]);
+		if (mVUmemInReg(mVU))
+			xMOV64(gprVUMem, (sptr)mVU.regs().Mem); // (AI-assisted) no program changes it, and C++ functions keep it
 
 		// Jump to Recompiled Code Block
 		xJMP(ptrNative[&mVU.resumePtrXG]);

@@ -51,6 +51,16 @@ namespace R5900
 		u32 m_cfc2_pc = 0;
 	};
 
+	/// (AI-assisted) Only the last calculation of the block makes flags: ps4/core/MacroFlagsPS4.h.
+	class COP2LastFlagsPass final : public AnalysisPass
+	{
+	public:
+		void Run(u32 start, u32 end, EEINST* inst_cache) override;
+
+		/// Does the block have an instruction for which all flags are needed?
+		static bool NeedsAll(u32 start, u32 end);
+	};
+
 	class COP2MicroFinishPass final : public AnalysisPass
 	{
 	public:

@@ -17,6 +17,15 @@ enum XMMSSEType
 	//XMMT_FPD = 3, // double
 };
 
+// (AI-assisted) The last copy of one vector register to another, for xCopyFold (simd.cpp).
+struct xLastCopy
+{
+	bool on = false;
+	u8 to = 0, from = 0;
+	u8* start = nullptr; // where the copy begins; nullptr: there is none, or something may jump to the place behind it
+	u8* end = nullptr;
+};
+
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 // (AI-assisted) The PS4 eboot loader has no compiler TLS modules. MTVU still
 // needs independent emitter state on the EE and VU1 compilation threads.
@@ -27,13 +36,16 @@ struct OrbisJitThreadState
 	XMMSSEType xmm_types[iREGCNT_XMM] = {};
 	u8* short_jumps[32] = {};
 	u32* long_jumps[32] = {};
+	xLastCopy last_copy;
 };
 OrbisJitThreadState& GetOrbisJitThreadState();
 #define x86Ptr (GetOrbisJitThreadState().code_ptr)
 #define g_xmmtypes (GetOrbisJitThreadState().xmm_types)
+#define g_last_copy (GetOrbisJitThreadState().last_copy)
 #else
 extern thread_local u8* x86Ptr;
 extern thread_local XMMSSEType g_xmmtypes[iREGCNT_XMM];
+extern thread_local xLastCopy g_last_copy;
 #endif
 
 namespace x86Emitter
@@ -52,6 +64,10 @@ namespace x86Emitter
 	extern void xWrite16(u16 val);
 	extern void xWrite32(u32 val);
 	extern void xWrite64(u64 val);
+
+	/// (AI-assisted) From here on, "copy B to A; A = A op X" becomes "A = B op X" (AVX only). Switch it off again before code
+	/// that remembers a place without xGetPtr. See simd.cpp.
+	extern void xCopyFold(bool on);
 
 	extern const char* xGetRegName(int regid, int operandSize);
 

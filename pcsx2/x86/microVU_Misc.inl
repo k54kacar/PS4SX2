@@ -372,11 +372,35 @@ __fi void mVUaddrFix(mV, const xAddressReg& gprReg, const xAddressReg& tmpReg, b
 	}
 }
 
+// (AI-assisted) Is the address of the VU's memory in gprVUMem? (VuCalcPS4.h)
+__fi static bool mVUmemInReg(const mV)
+{
+	return isVU1 && mVUcalc(mem_base);
+}
+
+// (AI-assisted) The address of the VU's memory + add + a register (not needed if empty). May use gprT2.
+static xAddressVoid mVUmemAddr(mV, s32 add, const xAddressReg& offset)
+{
+	if (mVUmemInReg(mVU))
+		return offset.IsEmpty() ? xAddressVoid(gprVUMem, add) : xAddressVoid(gprVUMem, offset, 1, add);
+	if (offset.IsEmpty())
+	{
+		// Orbis: this memory lives above 4GB; an absolute address would be truncated.
+		// movabs to rcx (gprT2q free here, SIB-safe) and use [rcx].
+		xMOV64(gprT2q, (sptr)mVU.regs().Mem + add);
+		return xAddressVoid(gprT2q);
+	}
+	return xComplexAddress(gprT2q, mVU.regs().Mem + add, offset);
+}
+
 __fi std::optional<xAddressVoid> mVUoptimizeConstantAddr(mV, u32 srcreg, s32 offset, s32 offsetSS_)
 {
 	// if we had const prop for VIs, we could do that here..
 	if (srcreg != 0)
 		return std::nullopt;
+
+	if (mVUmemInReg(mVU))
+		return mVUmemAddr(mVU, ((offset & 0x3FF) << 4) + offsetSS_, xEmptyReg);
 
 	// Orbis: VU mem lives above 4GB, and the absolute memref returned below
 	// would be truncated to disp32 by the emitter. Decline the optimization
@@ -441,6 +465,35 @@ alignas(16) static const SSEMasks sseMasks =
 // MAX/MINI on integers breaks), infinities/NaNs, and which zero +0/-0 gives. Shadow of the Colossus's
 // per-vertex lighting loop has a MAX and a MINI on its critical path. Needs proper testing.
 std::atomic<int> g_orbis_vu_fast_minmax{0};
+
+// (AI-assisted) MAX and MINI with the same results as below, from four instructions or one (VuCalcPS4.h). The PS2 orders its floats
+// like whole numbers with a sign bit in front. PMINSD and PMAXSD give that order too, except for two negative values: there the
+// larger whole number is the smaller float. sign: the known sign of one of the two (1 or -1), 0 if neither is known.
+// All four lanes, also when only the first one counts. Overwrites nothing but 'to'.
+static void MIN_MAX_exact(microVU& mVU, const xmm& to, const xmm& from, bool min, int sign)
+{
+	if (sign > 0) // never two negative values
+	{
+		if (min) xPMIN.SD(to, from);
+		else     xPMAX.SD(to, from);
+	}
+	else if (sign < 0) // without a sign a negative value is always the largest, and of two the larger is again the smaller float
+	{
+		if (min) xPMAX.UD(to, from);
+		else     xPMIN.UD(to, from);
+	}
+	else
+	{
+		const xmm& smaller = mVU.regAlloc->allocReg();
+		const xmm& larger = mVU.regAlloc->allocReg();
+		xPMIN.SD(smaller, to, from);
+		xPMAX.SD(larger, to, from);
+		xPAND(to, from); // sign bit: both negative
+		xBLEND.VPS(to, min ? smaller : larger, min ? larger : smaller, to);
+		mVU.regAlloc->clearNeeded(smaller);
+		mVU.regAlloc->clearNeeded(larger);
+	}
+}
 
 // Warning: Modifies t1 and t2
 void MIN_MAX_PS(microVU& mVU, const xmm& to, const xmm& from, const xmm& t1in, const xmm& t2in, bool min)

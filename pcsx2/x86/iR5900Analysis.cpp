@@ -4,6 +4,7 @@
 #include "iR5900Analysis.h"
 #include "Memory.h"
 #include "DebugTools/Debug.h"
+#include "ps4/core/MacroFlagsPS4.h"
 
 using namespace R5900;
 
@@ -215,6 +216,63 @@ void COP2FlagHackPass::CommitAllFlags()
 	CommitStatusFlag();
 	CommitMACFlag();
 	CommitClipFlag();
+}
+
+bool COP2LastFlagsPass::NeedsAll(u32 start, u32 end)
+{
+	const bool system = (start & 0x1FFFFFFF) < 0x100000;
+	for (u32 apc = start; apc < end; apc += 4)
+	{
+		if (PS4MacroFlags::UsesStatus(memRead32(apc), system))
+			return true;
+	}
+	return false;
+}
+
+void COP2LastFlagsPass::Run(u32 start, u32 end, EEINST* inst_cache)
+{
+	static constexpr u32 all_status = EEINST_COP2_DENORMALIZE_STATUS_FLAG | EEINST_COP2_STATUS_FLAG | EEINST_COP2_NORMALIZE_STATUS_FLAG;
+	EEINST* status = nullptr; // the last calculation so far, if its flags are not promised yet
+	EEINST* mac = nullptr;
+	const auto need_status = [&status]() {
+		if (status)
+			status->info |= all_status;
+		status = nullptr;
+	};
+	const auto need_mac = [&mac]() {
+		if (mac)
+			mac->info |= EEINST_COP2_MAC_FLAG;
+		mac = nullptr;
+	};
+
+	ForEachInstruction(start, end, inst_cache, [&](u32 apc, EEINST* inst) {
+		if (PS4MacroFlags::IsLikelyBranch(cpuRegs.code))
+		{
+			need_status();
+			need_mac();
+		}
+		if (_Opcode_ != 022)
+			return true;
+
+		// CFC2 and CTC2. CTC2 leaves the plain status bits as they are. The start of a VU0 program or a reset (FBRST) looks at everything.
+		const bool transfer = _Rs_ == 2 || _Rs_ == 6;
+		const bool micro = _Rs_ >= 020 && (_Funct_ == 070 || _Funct_ == 071);
+		if (micro || (transfer && (_Rd_ == REG_STATUS_FLAG || _Rd_ == REG_FBRST)))
+			need_status();
+		if (micro || (transfer && (_Rd_ == REG_MAC_FLAG || _Rd_ == REG_FBRST)))
+			need_mac();
+
+		const int flags = cop2flags(cpuRegs.code); // 1: status, 2: mac, 4: clip
+		if (flags & 4)
+			inst->info |= EEINST_COP2_CLIP_FLAG; // the last four count, so all of them
+		else if (flags == 1)
+			inst->info |= all_status; // DIV, SQRT, RSQRT: bits of their own, that the calculations leave alone
+		else if (flags)
+			status = mac = inst;
+		return true;
+	});
+	need_status();
+	need_mac();
 }
 
 COP2MicroFinishPass::COP2MicroFinishPass() = default;

@@ -82,9 +82,63 @@ namespace x86Emitter
 		}
 	}
 
-	void EmitSIMDImpl(SIMDInstructionInfo info, const xRegisterBase& dst, const xRegisterBase& src1, int extraRipOffset)
+	// (AI-assisted) "vmovaps A, B" and then "vaddps A, A, X" does the same as "vaddps A, B, X". The recompilers copy a register first
+	// when its old value is still needed, a habit from SSE, where a calculation always overwrites one of its sources. Between
+	// xCopyFold(true) and xCopyFold(false) the copy is written as always, and the next instruction takes its place if
+	//  - it stands right behind the copy, and nobody asked for the address in between (a jump could go there),
+	//  - it is in the list below: all of A is overwritten, and with nothing else than what its two sources give,
+	//  - it reads A.
+	void xCopyFold(bool on)
+	{
+		xLastCopy& last = g_last_copy;
+		last.on = on && x86Emitter::use_avx;
+		last.start = nullptr;
+	}
+
+	static bool CanTakeCopy(SIMDInstructionInfo info)
+	{
+		if (info.map == SIMDInstructionInfo::Map::M0F)
+		{
+			switch (info.opcode)
+			{
+				case 0x5b: // whole numbers <-> floats
+				case 0x70: // PSHUFD
+					return info.is_mov;
+				case 0x54: case 0x55: case 0x56: case 0x57: // AND, ANDN, OR, XOR
+				case 0x58: case 0x59: case 0x5c: case 0x5d: case 0x5e: case 0x5f: // ADD, MUL, SUB, MIN, DIV, MAX
+				case 0x66: case 0x76: // PCMPGTD, PCMPEQD
+				case 0x72: case 0x73: // shifts by a constant
+				case 0xc2: case 0xc6: // CMP, SHUF
+				case 0xdb: case 0xdf: case 0xeb: case 0xef: // PAND, PANDN, POR, PXOR
+				case 0xfa: case 0xfe: // PSUBD, PADDD
+					return !info.is_mov;
+				default:
+					return false;
+			}
+		}
+		if (info.map == SIMDInstructionInfo::Map::M0F38) // PMINSD, PMINUD, PMAXSD, PMAXUD
+			return !info.is_mov && (info.opcode == 0x39 || info.opcode == 0x3b || info.opcode == 0x3d || info.opcode == 0x3f);
+		return !info.is_mov && info.opcode == 0x0c; // BLENDPS
+	}
+
+	/// The register to read instead of dst, or dst itself. reads: the instruction reads dst.
+	static int TakeCopy(SIMDInstructionInfo info, const xRegisterBase& dst, bool reads)
+	{
+		xLastCopy& last = g_last_copy;
+		if (!last.on || !last.start || last.end != x86Ptr || !reads || last.to != dst.GetId() || dst.IsWideSIMD() || !CanTakeCopy(info))
+			return dst.GetId();
+		x86Ptr = last.start;
+		last.start = nullptr;
+		return last.from;
+	}
+
+	void EmitSIMDImpl(SIMDInstructionInfo info, const xRegisterBase& dst, const xRegisterBase& src1_, int extraRipOffset)
 	{
 		pxAssert(!info.is_mov);
+		const bool own = src1_.GetId() == dst.GetId();
+		const int from = TakeCopy(info, dst, own);
+		const xRegisterSSE copied(from);
+		const xRegisterBase& src1 = (own && from != dst.GetId()) ? copied : src1_;
 		if (x86Emitter::use_avx)
 		{
 			EmitVEX(info, info.ext, dst.GetId(), src1, extraRipOffset);
@@ -119,11 +173,25 @@ namespace x86Emitter
 			else
 				pxAssertRel(0, "SSE4 auto mov would destroy the second source!");
 		}
+		// (AI-assisted) After the swap above, that has to stay what it was: of two NaNs the first one is the result.
+		const bool own1 = !info.is_mov && ps1->GetId() == dst.GetId(), own2 = ps2->GetId() == dst.GetId();
+		const xRegisterSSE copied(TakeCopy(info, dst, own1 || own2));
+		if (copied.GetId() != dst.GetId())
+		{
+			if (own1)
+				ps1 = &copied;
+			if (own2)
+				ps2 = &copied;
+		}
 		EmitSimdOp(info, dst, *ps1, *ps2, extraRipOffset);
 	}
-	void EmitSIMDImpl(SIMDInstructionInfo info, const xRegisterBase& dst, const xRegisterBase& src1, const xIndirectVoid& src2, int extraRipOffset)
+	void EmitSIMDImpl(SIMDInstructionInfo info, const xRegisterBase& dst, const xRegisterBase& src1_, const xIndirectVoid& src2, int extraRipOffset)
 	{
-		pxAssert(!info.is_mov || dst.GetId() == src1.GetId());
+		pxAssert(!info.is_mov || dst.GetId() == src1_.GetId());
+		const bool own = !info.is_mov && src1_.GetId() == dst.GetId();
+		const int from = TakeCopy(info, dst, own);
+		const xRegisterSSE copied(from);
+		const xRegisterBase& src1 = (own && from != dst.GetId()) ? copied : src1_;
 		if (!x86Emitter::use_avx && info.is_commutative && dst.GetId() != src1.GetId())
 		{
 			// Do load, op instead of mov, op+load
@@ -143,7 +211,7 @@ namespace x86Emitter
 		if (x86Emitter::use_avx)
 		{
 			EmitSimdOp(info, dst, src1, src2, 1);
-			xWrite8(src3.GetId());
+			xWrite8(src3.GetId() << 4); // (AI-assisted) the register is in the upper half of this byte
 		}
 		else
 		{
@@ -161,7 +229,7 @@ namespace x86Emitter
 		if (x86Emitter::use_avx)
 		{
 			EmitSimdOp(info, dst, src1, src2, 1);
-			xWrite8(src3.GetId());
+			xWrite8(src3.GetId() << 4); // (AI-assisted) the register is in the upper half of this byte
 		}
 		else
 		{
@@ -667,7 +735,10 @@ namespace x86Emitter
 				std::swap(arg0, arg1);
 			}
 		}
+		u8* const start = x86Ptr;
 		EmitSIMD(info, *arg0, *arg0, *arg1);
+		if (xLastCopy& last = g_last_copy; last.on && !dst.IsWideSIMD()) // (AI-assisted) see xCopyFold
+			last = {true, static_cast<u8>(dst.GetId()), static_cast<u8>(src.GetId()), start, x86Ptr};
 	}
 
 	void xImplSimd_MoveSSE::operator()(const xRegisterSSE& dst, const xIndirectVoid& src) const
