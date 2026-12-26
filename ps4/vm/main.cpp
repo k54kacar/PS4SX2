@@ -33,6 +33,7 @@
 #include "ps4/core/AudioStreamPS4.h"
 #include "ps4/core/ProbeLoggerPS4.h"
 #include "ps4/core/TelemetryPS4.h"
+#include "ps4/core/LateReadBackPS4.h"
 #include "ps4/core/WaitSkipPS4.h"
 #include "ps4/core/CPUSamplerPS4.h"
 #include "PlayTunedPS4.h"
@@ -696,8 +697,8 @@ static __noinline void HostPollNow()
 			for (PS4EEWait::ReadBack& entry : PS4EEWait::s_read_backs)
 			{
 				if (entry.count != 0)
-					ProbeLog("Picture read back: per_s=%.1f ms_per_s=%.1f quadwords=%.0f from=%04x width=%u format=%02x size=%ux%u\n",
-						rate(entry.count), rate(entry.ticks) / 1.6e6, static_cast<double>(entry.quadwords) / static_cast<double>(entry.count),
+					ProbeLog("Picture read back: per_s=%.1f one_frame_late=%.1f ms_per_s=%.1f quadwords=%.0f from=%04x width=%u format=%02x size=%ux%u\n",
+						rate(entry.count), rate(entry.late), rate(entry.ticks) / 1.6e6, static_cast<double>(entry.quadwords) / static_cast<double>(entry.count),
 						static_cast<unsigned>(entry.buffer & 0x3fff), static_cast<unsigned>((entry.buffer >> 16) & 0x3f), static_cast<unsigned>((entry.buffer >> 24) & 0x3f),
 						static_cast<unsigned>(entry.size & 0xfff), static_cast<unsigned>((entry.size >> 32) & 0xfff));
 				entry = {};
@@ -1410,6 +1411,7 @@ static void* RunVM(void*)
 		PS4WaitSkip::s_on.iop_idle = on("/data/PS4SX2/vm-no-iop-idle");
 		PS4WaitSkip::s_on.call_returns = on("/data/PS4SX2/vm-no-call-returns");
 		PS4WaitSkip::s_on.vu1_reg_reads = on("/data/PS4SX2/vm-no-vu1-reg-reads");
+		PS4LateReadBack::s_on = on("/data/PS4SX2/vm-no-late-read-back");
 		// The ring to the VU1 thread: 16 MB, so each lap writes memory that has left the caches long ago. To try a
 		// smaller one: a file vm-vu-ring-kb with the size in KB (256 to 16384); vm-ring-prefetch asks for its lines early.
 		unsigned ring_kb = 16384;
@@ -1440,6 +1442,7 @@ static void* RunVM(void*)
 			PS4WaitSkip::s_on.vu0_short ? "on" : "off", PS4WaitSkip::s_on.iop_idle ? "on" : "off");
 		ProbeLog("EE calls: call_returns=%s (disable with /data/PS4SX2/vm-no-call-returns)\n", PS4WaitSkip::s_on.call_returns ? "on" : "off");
 		ProbeLog("VU1 registers: vu1_reg_reads=%s (disable with /data/PS4SX2/vm-no-vu1-reg-reads)\n", PS4WaitSkip::s_on.vu1_reg_reads ? "on" : "off");
+		ProbeLog("Small pictures read back: late_read_back=%s (disable with /data/PS4SX2/vm-no-late-read-back)\n", PS4LateReadBack::s_on ? "on" : "off");
 	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;

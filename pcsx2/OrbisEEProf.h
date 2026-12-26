@@ -102,10 +102,10 @@ namespace PS4EEWait
 	struct ReadBack
 	{
 		std::uint64_t buffer = 0, size = 0; // BITBLTBUF and TRXREG
-		std::uint64_t count = 0, quadwords = 0, ticks = 0;
+		std::uint64_t count = 0, late = 0, quadwords = 0, ticks = 0; // late: LateReadBackPS4.h
 	};
 	inline ReadBack s_read_backs[4];
-	inline void ReadPictureBack(std::uint64_t buffer, std::uint64_t size, std::uint32_t quadwords, std::uint64_t ticks)
+	inline void ReadPictureBack(std::uint64_t buffer, std::uint64_t size, std::uint32_t quadwords, std::uint64_t ticks, bool late = false)
 	{
 		for (ReadBack& entry : s_read_backs)
 		{
@@ -114,6 +114,7 @@ namespace PS4EEWait
 			entry.buffer = buffer;
 			entry.size = size;
 			++entry.count;
+			entry.late += late;
 			entry.quadwords += quadwords;
 			entry.ticks += ticks;
 			return;

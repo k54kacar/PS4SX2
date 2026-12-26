@@ -3,6 +3,7 @@
 
 #include "GS.h"
 #include "OrbisEEDiag.h" // vk-285-100
+#include "Counters.h"
 #include "Gif_Unit.h"
 #include "MTGS.h"
 #include "ps4/core/WorkerProfilePS4.h"
@@ -28,6 +29,7 @@
 #endif
 #if defined(PCSX2_PS4_VM_BOOT)
 #include "ps4/core/CPUSamplerPS4.h"
+#include "ps4/core/LateReadBackPS4.h"
 #include "ps4/core/ThreadAffinityPS4.h"
 // (AI-assisted) GSDeviceVK.cpp: flips a completed deferred VideoOut frame without waiting.
 extern void PS4GSPollDeferredFlip();
@@ -374,9 +376,29 @@ void MTGS::InitAndReadFIFO(u8* mem, u32 qwc)
 		return;
 	}
 
-	SendPointerPacket(Command::InitAndReadFIFO, qwc, mem);
 	const unsigned long long t0 = __builtin_ia32_rdtsc();
+#if defined(PCSX2_PS4_VM_BOOT)
+	using PS4LateReadBack::Reader;
+	Reader& late = PS4LateReadBack::s_reader;
+	Reader::Answer answer = Reader::Answer::Exact;
+	if (PS4LateReadBack::s_on)
+		answer = late.Ask({vif1.BITBLTBUF._u64, vif1.TRXPOS._u64, vif1.TRXREG._u64, qwc}, g_FrameCount);
+	if (answer == Reader::Answer::Late)
+	{
+		late.Take(mem);
+		vu1Thread.FlushKick(); // as in WaitGS
+		SendPointerPacket(Command::InitAndReadFIFO, qwc, late.Picture());
+		SetEvent();
+		PS4EEWait::ReadPictureBack(vif1.BITBLTBUF._u64, vif1.TRXREG._u64, qwc, __builtin_ia32_rdtsc() - t0, true);
+		return;
+	}
+#endif
+	SendPointerPacket(Command::InitAndReadFIFO, qwc, mem);
 	WaitGS(false, false, false);
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (answer == Reader::Answer::Keep)
+		late.Kept(mem);
+#endif
 	PS4EEWait::ReadPictureBack(vif1.BITBLTBUF._u64, vif1.TRXREG._u64, qwc, __builtin_ia32_rdtsc() - t0);
 }
 
@@ -769,6 +791,9 @@ void MTGS::MainLoop()
 						case Command::InitAndReadFIFO:
 							MTGS_LOG("(MTGS Packet Read) ringtype=Fifo2, size=%d", tag.data[0]);
 							GSInitAndReadFIFO((u8*)tag.pointer, tag.data[0]);
+#if defined(PCSX2_PS4_VM_BOOT)
+							PS4LateReadBack::s_reader.Fetched((const void*)tag.pointer);
+#endif
 							break;
 
 #endif
