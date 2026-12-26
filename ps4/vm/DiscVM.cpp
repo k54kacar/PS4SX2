@@ -2,6 +2,7 @@
 #include "common/Error.h"
 #include "PhysicalDisc.h"
 #include "CDVD/CDVDcommon.h"
+#include "Counters.h"
 #include "ps4/core/ThreadAffinityPS4.h"
 #include <array>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <cstring>
 #include <mutex>
 #include <pthread.h>
+#include <unistd.h>
 
 extern void ProbeLog(const char* format, ...);
 
@@ -33,6 +35,32 @@ namespace
 	using Clock = std::chrono::steady_clock;
 	Clock::time_point s_requested_at{}, s_next_wait_log{};
 
+	// (AI-assisted) Silent Hill 2 stood still for 1.2 s when it needed the disc after 15 s without a read: the PS4's
+	// drive slows down when nobody uses it, a PS2 keeps the disc turning. So while the game runs, the drive gets a
+	// small read after AWAKE_AFTER seconds without one; not while the game is paused, and no longer than AWAKE_LIMIT
+	// after the last thing the game read. Off with /data/PS4SX2/vm-no-disc-awake. Needs proper testing on the console.
+	constexpr double AWAKE_AFTER = 5.0;
+	constexpr std::chrono::minutes AWAKE_LIMIT{10};
+	bool s_keep_awake = false; // also off after the first such read that fails
+	Clock::time_point s_used_at{};
+	u32 s_awake_reads = 0;
+	uint s_awake_frame = 0;
+
+	// Reader thread, about once a second when there is nothing else to do.
+	void KeepDriveAwake(const Clock::time_point used_at)
+	{
+		const uint frame = g_FrameCount;
+		const bool running = frame != s_awake_frame;
+		s_awake_frame = frame;
+		if (!running || Clock::now() - used_at > AWAKE_LIMIT || s_reader->IdleSeconds() < AWAKE_AFTER)
+			return;
+		const double ms = s_reader->KeepAwake();
+		if (ms < 0)
+			s_keep_awake = false;
+		if (++s_awake_reads <= 3 || s_awake_reads % 64 == 0 || ms < 0 || ms >= 250)
+			ProbeLog("Physical disc: kept awake reads=%u ms=%.0f%s\n", s_awake_reads, ms, ms < 0 ? " (failed, no more of them)" : "");
+	}
+
 	void* ReadWorker(void*)
 	{
 		pthread_setname_np(pthread_self(), "PS4 DVD reader");
@@ -43,7 +71,17 @@ namespace
 		std::unique_lock<std::mutex> lock(s_lock);
 		for (;;)
 		{
-			s_wake.wait(lock, [] { return s_stop || s_request || s_prefetch; });
+			const auto work = [] { return s_stop || s_request || s_prefetch; };
+			if (!s_keep_awake)
+				s_wake.wait(lock, work);
+			else if (!s_wake.wait_for(lock, std::chrono::seconds(1), work))
+			{
+				const auto used_at = s_used_at;
+				lock.unlock();
+				KeepDriveAwake(used_at);
+				lock.lock();
+				continue;
+			}
 			if (s_stop)
 				break;
 			if (!s_request)
@@ -64,11 +102,12 @@ namespace
 			if (generation <= 8)
 				ProbeLog("Physical disc: async begin request=%llu LBA=%u\n", static_cast<unsigned long long>(generation), sector);
 			std::array<u8, 2048> buffer{};
+			const double idle = s_reader->IdleSeconds();
 			const bool success = s_reader->ReadSector(sector, buffer.data());
 			const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - requested_at).count();
 			if (generation <= 8 || generation % 1024 == 0 || !success || elapsed >= 250)
-				ProbeLog("Physical disc: async complete request=%llu LBA=%u success=%d elapsed_ms=%lld\n",
-					static_cast<unsigned long long>(generation), sector, success, static_cast<long long>(elapsed));
+				ProbeLog("Physical disc: async complete request=%llu LBA=%u success=%d elapsed_ms=%lld drive_idle_s=%.1f\n",
+					static_cast<unsigned long long>(generation), sector, success, static_cast<long long>(elapsed), idle);
 			lock.lock();
 			if (generation == s_generation)
 			{
@@ -84,8 +123,8 @@ namespace
 				s_prefetch_sector = sector;
 			}
 		}
-		ProbeLog("Physical disc: reader stopped, sectors served from cache without a wait=%llu\n",
-			static_cast<unsigned long long>(s_served_from_cache));
+		ProbeLog("Physical disc: reader stopped, sectors served from cache without a wait=%llu kept_awake_reads=%u\n",
+			static_cast<unsigned long long>(s_served_from_cache), s_awake_reads);
 		return nullptr;
 	}
 
@@ -138,6 +177,9 @@ namespace
 		ProbeLog("Physical disc: boot preflight OK LBA=16 (single-sector read)\n");
 		s_stop = false;
 		s_tray_open = false;
+		s_used_at = Clock::now();
+		s_awake_reads = 0;
+		s_keep_awake = access("/data/PS4SX2/vm-no-disc-awake", F_OK) != 0;
 		pthread_attr_t attr;
 		int result = pthread_attr_init(&attr);
 		if (result == 0)
@@ -155,7 +197,7 @@ namespace
 			return false;
 		}
 		s_running = true;
-		ProbeLog("Physical disc: CDVD mounted %s, asynchronous DVD reads active\n", s_reader->GetInfo().serial.c_str());
+		ProbeLog("Physical disc: CDVD mounted %s, asynchronous DVD reads active, keep_awake=%s\n", s_reader->GetInfo().serial.c_str(), s_keep_awake ? "on" : "off");
 		return true;
 	}
 	bool Precache(ProgressCallback*, Error* error)
@@ -174,6 +216,7 @@ namespace
 		const bool sequential = s_have_last && sector == s_last_sector + 1;
 		s_last_sector = sector;
 		s_have_last = true;
+		s_used_at = Clock::now();
 		// (AI-assisted) Cache hit: complete now, without waking the reader thread. The EE's next
 		// GetBuffer sees the data at once. Busy reader or miss: queue as before.
 		bool want_prefetch = false;

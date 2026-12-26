@@ -31,6 +31,11 @@ namespace PS4Disc
 		// Reads the chunk that follows the cached chunk holding this sector, if it is not cached.
 		// A failed prefetch never marks the disc as failed; the game's own read reports errors.
 		void PrefetchAfter(uint32_t sector);
+		// (AI-assisted) Seconds since the last read from the drive itself (not from the cache).
+		double IdleSeconds() const;
+		// (AI-assisted) Reads one sector near the last one, and gives it to nobody, so that the drive does not slow
+		// down while the game needs nothing from the disc. Returns the time it took in ms, or -1 on failure.
+		double KeepAwake();
 		bool CheckMedia();
 		// (AI-assisted) Disc -> ISO copy (DiscCopyPS4.cpp): reads count (<= CopyChunk()) sectors straight from
 		// the drive, past the play cache, and retries each unreadable sector up to three times. On failure

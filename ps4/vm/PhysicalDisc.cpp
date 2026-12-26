@@ -79,6 +79,8 @@ namespace PS4Disc
 		bool multi_sector = true;
 		uint32_t multi_failures = 0, prefetch_failures = 0;
 		uint64_t chunk_reads = 0, cache_hits = 0, prefetches = 0;
+		std::chrono::steady_clock::time_point last_drive_read = std::chrono::steady_clock::now();
+		uint32_t last_drive_sector = 0, keep_awake_reads = 0;
 		std::string drive; // INQUIRY vendor, product, revision
 		~Impl()
 		{
@@ -304,6 +306,8 @@ namespace PS4Disc
 				ProbeLog("Physical disc: read stopped at LBA=%u; leave the game and refresh Disc\n", sector);
 				return nullptr;
 			}
+			last_drive_read = std::chrono::steady_clock::now();
+			last_drive_sector = sector;
 			slot.start = sector;
 			slot.count = count;
 			slot.used = ++use_clock;
@@ -636,5 +640,34 @@ namespace PS4Disc
 			return;
 		if (r.Fill(next, true))
 			++r.prefetches;
+	}
+	double Reader::IdleSeconds() const
+	{
+		std::lock_guard<std::mutex> lock(m_impl->mutex);
+		return std::chrono::duration<double>(std::chrono::steady_clock::now() - m_impl->last_drive_read).count();
+	}
+	double Reader::KeepAwake()
+	{
+		auto& r = *m_impl;
+		std::lock_guard<std::mutex> lock(r.mutex);
+		if (r.failed || r.info.sectors == 0)
+			return -1;
+		// The drive has a memory of its own, so not the same sector every time: 4 to 16 MB further on.
+		const uint32_t sector = (r.last_drive_sector + (1 + r.keep_awake_reads++ % 4) * 2048) % r.info.sectors;
+		uint8_t cdb[12]{0xa8};
+		PutBE32(cdb + 2, sector);
+		PutBE32(cdb + 6, 1);
+		std::array<uint8_t, 2048> buffer{};
+		const auto begin = std::chrono::steady_clock::now();
+		const bool success = r.Command(cdb, sizeof(cdb), buffer.data(), buffer.size(), true, 0, 3000);
+		r.last_drive_read = std::chrono::steady_clock::now();
+		if (!success)
+		{
+			// Another disc or none: the drive says so only once, so this has to count for the game's next read.
+			if ((r.sense >> 16) == 6 || (r.sense & 0xffff00) == 0x023a00)
+				r.failed = true;
+			return -1;
+		}
+		return std::chrono::duration<double, std::milli>(r.last_drive_read - begin).count();
 	}
 } // namespace PS4Disc
