@@ -36,8 +36,10 @@
 #include "ps4/core/LateReadBackPS4.h"
 #include "ps4/core/GSClearPS4.h"
 #include "ps4/core/GSPagesPS4.h"
+#include "ps4/core/KickCopyPS4.h"
 #include "ps4/core/MacroFlagsPS4.h"
 #include "ps4/core/StripKickPS4.h"
+#include "ps4/core/UnpackAheadPS4.h"
 #include "ps4/core/VifLookupPS4.h"
 #include "ps4/core/VuBlocksPS4.h"
 #include "ps4/core/VuCalcPS4.h"
@@ -47,6 +49,7 @@
 #include "PlayTunedPS4.h"
 #include "RemoteControlPS4.h"
 #include "Counters.h"
+#include "MTVU.h"
 #include "InGameMenuState.h"
 #include "SaveStateSlotsPS4.h"
 #include "StatePicturePS4.h"
@@ -652,6 +655,22 @@ static __noinline void HostPollNow()
 				rate(stats[4] - std::exchange(s_last_packets[1], stats[4])),
 				rate(stats[5] - std::exchange(s_last_packets[2], stats[5])), rate(waits.vu_kicks_saved), rate(waits.vif1_packets));
 			ProbeLog("VU1 unpacks per second: after_a_flush=%.0f (of vu_unpacks)\n", rate(waits.vu_unpacks_flushed));
+			if (PS4UnpackAhead::s_on)
+			{
+				PS4UnpackAhead::Counters& c = PS4UnpackAhead::s_count;
+				static u64 last[9] = {};
+				const u64 now[9] = {c.ahead.load(std::memory_order_relaxed), c.self.load(std::memory_order_relaxed), c.left.load(std::memory_order_relaxed),
+					c.batches.load(std::memory_order_relaxed), c.quads.load(std::memory_order_relaxed), c.runs.load(std::memory_order_relaxed),
+					c.sleeps.load(std::memory_order_relaxed), c.waits.load(std::memory_order_relaxed), c.wait_ticks.load(std::memory_order_relaxed)};
+				double r[9];
+				for (int i = 0; i < 9; i++)
+					r[i] = rate(now[i] - std::exchange(last[i], now[i]));
+				static u64 last_cpu = 0;
+				const u64 cpu = PS4ThreadCPUMetrics::Read(PS4ThreadCPUMetrics::Role::Unpacks);
+				ProbeLog("VU1 unpacks ahead per second: by_helper=%.0f by_vu1=%.0f left_to_vu1=%.0f batches=%.0f quadwords=%.0f runs=%.0f sleeps=%.0f lock_waits=%.0f lock_wait_ms=%.2f longest_us=%.0f helper_ms=%.1f\n",
+					r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8] / 1.6e6, c.longest_wait.exchange(0, std::memory_order_relaxed) / 1.6e3,
+					rate(cpu - std::exchange(last_cpu, cpu)) / 1000.0);
+			}
 			ProbeLog("Turns per second: vu0_starts=%.0f vu0_at_once=%.0f vu0_runs=%.0f iop_turns=%.0f iop_idle=%.0f\n",
 				rate(waits.vu0_starts), rate(waits.vu0_at_once), rate(waits.vu0_runs), rate(waits.iop_turns), rate(waits.iop_idle_turns));
 			if (const u32 programs = PS4VuFlags::s_programs.load(std::memory_order_relaxed))
@@ -1404,6 +1423,21 @@ static void* RunVM(void*)
 		"off",
 #endif
 		disable_shader_cache ? "disabled by marker" : "enabled", EmuFolders::Cache.c_str());
+	if (!vu1Thread.IsOpen())
+	{
+		// (AI-assisted) Before CPUThreadInitialize, which starts the VU1 thread and with it the thread that unpacks ahead.
+		PS4UnpackAhead::s_on = access("/data/PS4SX2/vm-no-unpack-ahead", F_OK) != 0;
+		PS4KickCopy::s_on = access("/data/PS4SX2/vm-no-vu-kick-stream", F_OK) != 0;
+		unsigned batches = PS4UnpackAhead::MAX_BATCHES, sleep_us = 100;
+		if (std::FILE* const file = std::fopen("/data/PS4SX2/vm-unpack-ahead", "rb"))
+		{
+			if (std::fscanf(file, "%u %u", &batches, &sleep_us) != 2 || batches < 2 || batches > PS4UnpackAhead::MAX_BATCHES || sleep_us < 1 || sleep_us > 10000)
+				batches = PS4UnpackAhead::MAX_BATCHES, sleep_us = 100;
+			std::fclose(file);
+		}
+		PS4UnpackAhead::s_batches = batches;
+		PS4UnpackAhead::s_sleep_us = sleep_us;
+	}
 	ProbeLog("STAGE: CPUThreadInitialize (real VM, JIT, optional user disc)\n");
 	PS4Telemetry::Stage("cpu-init");
 	if (!VMManager::Internal::CPUThreadInitialize())
@@ -1508,6 +1542,9 @@ static void* RunVM(void*)
 			PS4StripKick::s_on ? "on" : "off", PS4GSClear::s_way != PS4GSClear::Way::Usual ? "on" : "off", PS4GSClear::s_way == PS4GSClear::Way::Look ? "on" : "off");
 		ProbeLog("GS thread, more: more_strips=%s vertex_once=%s clear_skip=%s vif_lookup=%s (disable with /data/PS4SX2/vm-no-gs-more-strips, vm-no-gs-vertex-once, vm-no-gs-clear-skip, vm-no-vif-lookup)\n",
 			PS4StripKick::s_more ? "on" : "off", PS4StripKick::s_once ? "on" : "off", PS4GSPages::s_on ? "on" : "off", PS4VifLookup::s_on ? "on" : "off");
+		ProbeLog("VU1 thread: unpack_ahead=%s batches=%u sleep_us=%u kick_stream=%s (disable with /data/PS4SX2/vm-no-unpack-ahead, vm-no-vu-kick-stream; vm-unpack-ahead to try)\n",
+			PS4UnpackAhead::s_on ? "on" : "off", static_cast<unsigned>(PS4UnpackAhead::s_batches), static_cast<unsigned>(PS4UnpackAhead::s_sleep_us),
+			PS4KickCopy::s_on ? "on" : "off");
 	}
 #if defined(PCSX2_PS4_VM_BOOT_JIT)
 	g_ps4_vtlb_register_cache = access("/data/PS4SX2/vm-no-vtlb-register-cache", F_OK) != 0;

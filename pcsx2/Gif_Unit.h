@@ -5,6 +5,9 @@
 #include <deque>
 #include <immintrin.h>
 #include "OrbisCopy.h" // vk-285-98
+#if defined(PCSX2_PS4_VM_BOOT)
+#include "ps4/core/KickCopyPS4.h"
+#endif
 #include "OrbisEEDiag.h" // vk-285-100: g_orbis_pfw
 #include "Gif.h"
 #include "Vif.h"
@@ -338,7 +341,8 @@ struct Gif_Path
 		gsPack.offset = 0;
 	}
 
-	void CopyGSPacketData(u8* pMem, u32 size, bool aligned = false)
+	// (AI-assisted) The part of CopyGSPacketData before the copy, for PS4KickMTVU to share.
+	__fi void MakeRoom(u32 size)
 	{
 		if (curSize + size > buffSize)
 		{ // Move gsPack to front of buffer
@@ -358,6 +362,11 @@ struct Gif_Path
 			mtgsReadWait(std::max<s32>(offset, (s32)buffLimit + offset - (s32)curSize - (s32)size - 1));
 		}
 		pxAssertMsg(curSize + size <= buffSize, "Gif Path Buffer Overflow!");
+	}
+
+	void CopyGSPacketData(u8* pMem, u32 size, bool aligned = false)
+	{
+		MakeRoom(size);
 		// PS5 port (vk-285-99): the next copy's lines, 1 KB on, asked for with write intent (see
 		// VU_Thread::ReserveSpace); the buffer is written in order and its lines are long out of the caches.
 		// vk-285-100: flags/nopfw turns these off, live.
@@ -476,6 +485,24 @@ struct Gif_Path
 		}
 	}
 
+#if defined(PCSX2_PS4_VM_BOOT)
+	// (AI-assisted) MTVU: CopyGSPacketData and ExecuteGSPacketMTVU for a whole packet from VU1's memory, without reading the
+	// old contents of the buffer (ps4/core/KickCopyPS4.h). The packet's tags are read from VU1's memory, because the copy
+	// is not in the caches. Returns false, having done nothing, if it has to go the ordinary way.
+	__fi bool PS4KickMTVU(u8* pMem, u32 size)
+	{
+		if (!PS4KickCopy::s_on || size < PS4KickCopy::LEAST || curOffset != curSize || ((size | curSize | (uptr)pMem) & 15) != 0)
+			return false;
+		MakeRoom(size);
+		PS4KickCopy::Copy(&buffer[curSize], pMem, size);
+		curSize += size;
+		if (curOffset > buffLimit)
+			RealignPacket();
+		ExecuteGSPacketMTVU(pMem - curOffset); // what is at buffer[curOffset] is at pMem[0]
+		return true;
+	}
+#endif
+
 	// MTVU: Gets called on VU XGkicks on MTVU thread
 	void ExecuteGSPacketMTVU()
 	{
@@ -484,11 +511,17 @@ struct Gif_Path
 		{
 			RealignPacket();
 		}
+		ExecuteGSPacketMTVU(buffer);
+	}
+
+	// `data` holds the same as `buffer` from curOffset to curSize.
+	__fi void ExecuteGSPacketMTVU(u8* data)
+	{
 		for (;;)
 		{ // needed to be processed by pcsx2...
 			if (curOffset + 16 > curSize)
 				break;
-			gifTag.setTag(&buffer[curOffset], 1);
+			gifTag.setTag(&data[curOffset], 1);
 
 			if (!gifTag.hasAD && curOffset + 16 + gifTag.len > curSize)
 				break;
@@ -502,8 +535,8 @@ struct Gif_Path
 						break; // Exit Early
 					if (gifTag.curReg() == GIF_REG_A_D)
 					{
-						// pxAssertMsg(Gif_HandlerAD_Debug(&buffer[curOffset]), "Unhandled GIF packet");
-						Gif_HandlerAD_MTVU(&buffer[curOffset]);
+						// pxAssertMsg(Gif_HandlerAD_Debug(&data[curOffset]), "Unhandled GIF packet");
+						Gif_HandlerAD_MTVU(&data[curOffset]);
 					}
 					incTag(curOffset, gsPack.size, 16); // 1 QWC
 					gifTag.packedStep();
@@ -697,6 +730,10 @@ struct Gif_Unit
 			Gif_Path& path1 = gifPath[GIF_PATH_1];
 			if (tranType == GIF_TRANS_XGKICK)
 			{ // This is on the MTVU thread
+#if defined(PCSX2_PS4_VM_BOOT)
+				if (path1.PS4KickMTVU(pMem, size))
+					return size;
+#endif
 				path1.CopyGSPacketData(pMem, size, aligned);
 				path1.ExecuteGSPacketMTVU();
 				return size;

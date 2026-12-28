@@ -101,6 +101,16 @@ namespace PS4ThreadAffinity
 		std::fflush(stdout);
 	}
 
+	void ConfineCurrentThreadNearVU1(const char* role)
+	{
+		if (!IsEnabled())
+			return;
+		const unsigned long long mask = OneModuleLayout() ? (1ULL << 0) : ((1ULL << 0) | (1ULL << 1));
+		const int result = scePthreadSetaffinity(scePthreadSelf(), mask);
+		std::printf("PS4 thread affinity: %s cores near VU1 mask=0x%llx sce_result=0x%x\n", role, mask, result);
+		std::fflush(stdout);
+	}
+
 	void LogCurrentThreadAffinity(const char* role)
 	{
 		unsigned long long mask = 0;

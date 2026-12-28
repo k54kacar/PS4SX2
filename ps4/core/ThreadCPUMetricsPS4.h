@@ -11,6 +11,7 @@ namespace PS4ThreadCPUMetrics
 		EE,
 		GS,
 		VU1,
+		Unpacks, // (AI-assisted) the helper of the VU1 thread (UnpackAheadPS4.h)
 		Count
 	};
 

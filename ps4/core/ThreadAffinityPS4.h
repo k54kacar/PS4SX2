@@ -17,6 +17,10 @@ namespace PS4ThreadAffinity
 	// vm-cores-one-module the helpers use cores 0, 4 and 6 and GS moves to core 1.
 	void ConfineCurrentThreadToHelperCores(const char* role);
 
+	// (AI-assisted) For a thread that works together with the VU1 thread: the helper cores of VU1's own module (0 and 1),
+	// which share its L2 cache. With the marker vm-cores-one-module only core 0 is left there. Same disable marker.
+	void ConfineCurrentThreadNearVU1(const char* role);
+
 	// Logs the calling thread's current core mask, to check that the mask was inherited.
 	void LogCurrentThreadAffinity(const char* role);
 } // namespace PS4ThreadAffinity

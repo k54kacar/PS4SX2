@@ -17,6 +17,8 @@
 #include "ps4/core/CPUSamplerPS4.h"
 #include "ps4/core/ThreadAffinityPS4.h"
 #include "ps4/core/WaitSkipPS4.h"
+#include "ps4/core/UnpackAheadPS4.h"
+#include <unistd.h>
 #endif
 
 VU_Thread vu1Thread;
@@ -215,6 +217,16 @@ void VU_Thread::Open()
 	m_shutdown_flag.store(false, std::memory_order_release);
 	m_thread.SetStackSize(VMManager::EMU_THREAD_STACK_SIZE);
 	m_thread.Start([this]() { ExecuteRingBuffer(); });
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (PS4UnpackAhead::s_on)
+	{
+		m_ps4_unpack_stop.store(false, std::memory_order_release);
+		m_ps4_unpack_thread.SetStackSize(256 * 1024);
+		// Without this thread the VU1 thread unpacks everything itself.
+		if (!m_ps4_unpack_thread.Start([this]() { PS4UnpackThread(); }))
+			Console.Error("The thread that unpacks for VU1 did not start");
+	}
+#endif
 }
 
 void VU_Thread::Close()
@@ -222,6 +234,13 @@ void VU_Thread::Close()
 	if (!IsOpen())
 		return;
 
+#if defined(PCSX2_PS4_VM_BOOT)
+	if (m_ps4_unpack_thread.Joinable())
+	{
+		m_ps4_unpack_stop.store(true, std::memory_order_release);
+		m_ps4_unpack_thread.Join();
+	}
+#endif
 	m_shutdown_flag.store(true, std::memory_order_release);
 	semaEvent.NotifyOfWork();
 	m_thread.Join();
@@ -229,6 +248,14 @@ void VU_Thread::Close()
 
 void VU_Thread::Reset()
 {
+#if defined(PCSX2_PS4_VM_BOOT)
+	// (AI-assisted) The helper thread looks at the ring only with the lock.
+	PS4UnpackAhead::Lock();
+	PS4UnpackAhead::s_shared.pos.store(0, std::memory_order_relaxed);
+	PS4UnpackAhead::s_shared.closed.store(0, std::memory_order_relaxed);
+	PS4UnpackAhead::s_shared.taken.store(0, std::memory_order_relaxed);
+	PS4UnpackAhead::s_shared.open = false;
+#endif
 	vuCycleIdx = 0;
 	m_ato_write_pos = 0;
 	m_write_pos = 0;
@@ -247,7 +274,212 @@ void VU_Thread::Reset()
 	for (size_t i = 0; i < 4; ++i)
 		vu1Thread.vuCycles[i] = 0;
 	vu1Thread.mtvuInterrupts = 0;
+#if defined(PCSX2_PS4_VM_BOOT)
+	PS4UnpackAhead::Unlock();
+#endif
 }
+
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) The unpacks ahead of the VU1 programs: see ps4/core/UnpackAheadPS4.h. Needs proper testing.
+extern void dVifUnpackPicture(u8* to, u32 cmd, u32 usn, u32 start_aligned, const VIFregisters& regs, const u8* data); // Vif_Dynarec.cpp
+
+// What belongs to a batch: the unpacks, and the row and column of their mask.
+static __fi bool PS4IsUnpack(u32 tag) { return tag >= MTVU_VIF_WRITE_COL && tag <= MTVU_VIF_UNPACK; }
+static_assert(MTVU_VIF_WRITE_ROW == MTVU_VIF_WRITE_COL + 1 && MTVU_VIF_UNPACK == MTVU_VIF_WRITE_ROW + 1);
+
+// Where an unpack (VifUnpack) has its parts, in words.
+static constexpr u32 PS4_UNPACK_REGS = 1 + (offsetof(vifStruct, StructEnd) - offsetof(vifStruct, tag) + 3) / 4;
+static constexpr u32 PS4_UNPACK_SIZE = PS4_UNPACK_REGS + sizeof(VIFregistersMTVU) / 4;
+
+// The place in the ring after the record at `pos`; `pos` itself for a command that does not exist (OrbisBadCommand). The
+// sizes are those that the functions below write and ExecuteRingBuffer reads.
+static __fi s32 PS4NextRecord(const u32* ring, s32 pos)
+{
+	const u32* const r = &ring[pos];
+	switch (r[0])
+	{
+		case MTVU_VU_EXECUTE: return pos + 5;
+		case MTVU_VU_WRITE_MICRO:
+		case MTVU_VU_WRITE_DATA: return pos + 3 + size_u32(r[2]);
+		case MTVU_VU_WRITE_VIREGS: return pos + 1 + size_u32(size_u32(32));
+		case MTVU_VU_WRITE_VFREGS: return pos + 1 + size_u32(size_u32(4 * 32));
+		case MTVU_VIF_WRITE_COL:
+		case MTVU_VIF_WRITE_ROW: return pos + 1 + size_u32(sizeof(vifStruct::MaskRow));
+		case MTVU_VIF_UNPACK: return pos + PS4_UNPACK_SIZE + 1 + size_u32(r[PS4_UNPACK_SIZE]);
+		case MTVU_NULL_PACKET: return 0;
+		default: return pos;
+	}
+}
+
+// The helper thread, with the lock: goes on from s_shared.pos until there is no more, all batches are in use, the VU1 thread
+// wants the lock, or an unpack comes that is left to the VU1 thread. Returns whether it got any further.
+bool VU_Thread::PS4UnpackAheadSteps()
+{
+	using namespace PS4UnpackAhead;
+	static VIFregisters regs; // only what dVifUnpackPicture reads
+	static s32 left_at = -1;
+	Shared& s = s_shared;
+	s32 pos = s.pos.load(std::memory_order_relaxed), end = pos;
+	u64 unpacks = 0;
+	bool any = false;
+	while (s.wanted.load(std::memory_order_relaxed) == 0)
+	{
+		if (pos == end) // the EE thread writes there all the time: not a look for each record
+		{
+			end = GetWritePos();
+			if (pos == end)
+				break;
+		}
+		const u32* const r = &buffer[pos];
+		const s32 next = PS4NextRecord(buffer, pos);
+		if (PS4IsUnpack(r[0]))
+		{
+			const u32 closed = s.closed.load(std::memory_order_relaxed);
+			Batch& b = s_batch[closed % MAX_BATCHES];
+			if (!s.open)
+			{
+				if (closed - s.taken.load(std::memory_order_acquire) >= s_batches)
+					break;
+				OpenBatch(b, pos);
+				s.open = true;
+			}
+			if (r[0] == MTVU_VIF_UNPACK)
+			{
+				const VIFregistersMTVU& in = *reinterpret_cast<const VIFregistersMTVU*>(r + PS4_UNPACK_REGS);
+				const u32 first = (r[1] & 0x3ff0) / 16, cmd = r[5], cl = in.cycle.cl, wl = in.cycle.wl;
+				if (in.num - 1 >= 256 || !Simple(cmd, nVifT[cmd & 0xf], in.mask, first, in.num, cl, wl))
+				{
+					if (b.end != b.start)
+						CloseBatch();
+					s.open = false;
+					if (left_at != pos)
+						Add(s_count.left, 1);
+					left_at = pos;
+					break;
+				}
+				regs.cycle = in.cycle;
+				regs.mode = in.mode;
+				regs.num = in.num;
+				regs.mask = in.mask;
+				dVifUnpackPicture(s_picture[closed % MAX_BATCHES].mem + first * 16, cmd, r[8] & 0xff, (r[8] >> 8) & 0xff, regs,
+					reinterpret_cast<const u8*>(r + PS4_UNPACK_SIZE + 1));
+				Mark(b.written, first, in.num, cl, wl);
+				unpacks++;
+			}
+			else
+				std::memcpy(r[0] == MTVU_VIF_WRITE_ROW ? &vif.MaskRow : &vif.MaskCol, r + 1, sizeof(vif.MaskRow));
+			b.end = next;
+		}
+		else
+		{
+			if (s.open)
+				CloseBatch();
+			if (next == pos)
+				break;
+		}
+		pos = next;
+		s.pos.store(pos, std::memory_order_release);
+		any = true;
+	}
+	Add(s_count.ahead, unpacks);
+	return any;
+}
+
+void VU_Thread::PS4UnpackThread()
+{
+	Threading::SetNameOfCurrentThread("VU1 unpacks");
+	PS4ThreadAffinity::ConfineCurrentThreadNearVU1("VU1 unpacks");
+	u32 nothing = 0; // times in a row
+	while (!m_ps4_unpack_stop.load(std::memory_order_acquire))
+	{
+		if (!PS4UnpackAhead::TryLock()) // the VU1 thread is unpacking
+		{
+			_mm_pause();
+			continue;
+		}
+		const bool any = newVifDynaRec && PS4UnpackAheadSteps();
+		PS4UnpackAhead::Unlock();
+		if (any)
+		{
+			nothing = 0;
+			continue;
+		}
+		// The batches are full or the ring is empty. No thread wakes this one, that would cost them time: with a short sleep
+		// there are still batches left when it goes on, and if there is little in the ring the VU1 thread is not late.
+		PS4ThreadCPUMetrics::Sample(PS4ThreadCPUMetrics::Role::Unpacks);
+		PS4UnpackAhead::Add(PS4UnpackAhead::s_count.sleeps, 1);
+		usleep(nothing < 100 ? PS4UnpackAhead::s_sleep_us : 1000);
+		nothing++;
+	}
+}
+
+// The VU1 thread, at an unpack: does all unpacks from here to the next other command, or as many as there are already.
+void VU_Thread::PS4TakeUnpacks()
+{
+	using namespace PS4UnpackAhead;
+	Shared& s = s_shared;
+	const u32 taken = s.taken.load(std::memory_order_relaxed);
+	if (s.closed.load(std::memory_order_acquire) == taken)
+	{
+		Lock();
+		if (s.closed.load(std::memory_order_relaxed) == taken)
+		{
+			if (s.open)
+				CloseBatch(); // as far as it has got
+			else
+			{
+				// Not ahead, so s.pos is here too. As ExecuteRingBuffer does it without the helper thread.
+				u64 unpacks = 0;
+				do
+				{
+					const u32 tag = Read();
+					if (tag == MTVU_VIF_UNPACK)
+					{
+						Read(&vif.tag, static_cast<u32>((uptr)&vif.StructEnd - (uptr)&vif.tag));
+						ReadRegs(&vifRegs);
+						const u32 size = Read();
+						OrbisHist(2, (vif.tag.addr >> 4) & 0x3ff, vif.tag.cmd & 0xff, vifRegs.num, size);
+						MTVU_Unpack(&buffer[m_read_pos], vifRegs);
+						m_read_pos += size_u32(size);
+						unpacks++;
+					}
+					else if (tag == MTVU_VIF_WRITE_ROW)
+						Read(&vif.MaskRow, sizeof(vif.MaskRow));
+					else
+						Read(&vif.MaskCol, sizeof(vif.MaskCol));
+				} while (m_read_pos != GetWritePos() && PS4IsUnpack(buffer[m_read_pos]));
+				s.pos.store(m_read_pos, std::memory_order_release);
+				Unlock();
+				Add(s_count.self, unpacks);
+				return;
+			}
+		}
+		Unlock();
+	}
+	PS4_WORKER_SCOPE(VUUnpack);
+	const Batch& b = s_batch[taken % MAX_BATCHES];
+	const u32 quads = CopyBatch(b, s_picture[taken % MAX_BATCHES].mem, VU1.Mem);
+	OrbisHist(2, b.runs != 0 ? b.run[0].first : 0, 0, quads, static_cast<u32>(b.end - b.start) * 4);
+	Add(s_count.batches, 1);
+	Add(s_count.quads, quads);
+	Add(s_count.runs, b.runs);
+	m_read_pos = b.end;
+	s.taken.store(taken + 1, std::memory_order_release);
+}
+
+// The VU1 thread, before any other command: the helper thread may not look at it any more once it is done, because then the
+// EE thread can use its place in the ring again. Nearly always the helper thread is already past it.
+__fi void VU_Thread::PS4PassCommand()
+{
+	std::atomic<s32>& pos = PS4UnpackAhead::s_shared.pos;
+	if (pos.load(std::memory_order_acquire) != m_read_pos) [[likely]]
+		return;
+	PS4UnpackAhead::Lock();
+	if (pos.load(std::memory_order_relaxed) == m_read_pos)
+		pos.store(PS4NextRecord(buffer, m_read_pos), std::memory_order_release);
+	PS4UnpackAhead::Unlock();
+}
+#endif
 
 void VU_Thread::ExecuteRingBuffer()
 {
@@ -283,6 +515,18 @@ void VU_Thread::ExecuteRingBuffer()
 
 		while (m_ato_read_pos.load(std::memory_order_relaxed) != GetWritePos())
 		{
+#if defined(PCSX2_PS4_VM_BOOT)
+			if (PS4UnpackAhead::s_on)
+			{
+				if (PS4IsUnpack(buffer[m_read_pos]))
+				{
+					PS4TakeUnpacks();
+					CommitReadPos();
+					continue;
+				}
+				PS4PassCommand();
+			}
+#endif
 			u32 tag = Read();
 #if defined(PCSX2_PS4_VM_BOOT)
 			// (AI-assisted) Avoid a clock check for every VU command in a busy ring.

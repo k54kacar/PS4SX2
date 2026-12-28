@@ -65,6 +65,11 @@ class VU_Thread final {
 	std::atomic_bool m_shutdown_flag{false};
 
 	Threading::Thread m_thread;
+#if defined(PCSX2_PS4_VM_BOOT)
+	// (AI-assisted) The thread that unpacks ahead of m_thread (ps4/core/UnpackAheadPS4.h).
+	Threading::Thread m_ps4_unpack_thread;
+	std::atomic_bool m_ps4_unpack_stop{false};
+#endif
 
 public:
 	alignas(16)  vifStruct        vif;
@@ -157,6 +162,12 @@ public:
 
 private:
 	void ExecuteRingBuffer();
+#if defined(PCSX2_PS4_VM_BOOT)
+	void PS4UnpackThread(); // the helper thread
+	bool PS4UnpackAheadSteps(); // the helper thread, with the lock
+	void PS4TakeUnpacks(); // the VU1 thread, at an unpack or a row or column of the mask
+	void PS4PassCommand(); // the VU1 thread, at any other command, before it does it
+#endif
 
 	void WaitOnSize(s32 size);
 	void ReserveSpace(s32 size);

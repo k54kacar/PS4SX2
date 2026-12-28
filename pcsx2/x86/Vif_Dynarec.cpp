@@ -457,15 +457,14 @@ _vifT __fi nVifBlock* dVifCompile(nVifBlock& block, bool isFill)
 	return &block;
 }
 
-_vifT __fi void dVifUnpack(const u8* data, bool isFill)
+// (AI-assisted) The translated code for an unpack, translated now if it is new, and how far that code writes. Taken out of
+// dVifUnpack so that dVifUnpackPicture can use it too.
+_vifT static __fi uptr dVifFindCode(u32 cmd, u32 usn, u32 start_aligned, const VIFregisters& vifRegs, bool isFill, uint& length)
 {
-
 	nVifStruct&   v       = nVif[idx];
-	vifStruct&    vif     = MTVU_VifX;
-	VIFregisters& vifRegs = MTVU_VifXRegs;
 
-	const u8  upkType = (vif.cmd & 0x1f) | (vif.usn << 5);
-	const int doMask  = isFill ? 1 : (vif.cmd & 0x10);
+	const u8  upkType = (cmd & 0x1f) | (usn << 5);
+	const int doMask  = isFill ? 1 : (cmd & 0x10);
 
 	nVifBlock block;
 
@@ -477,7 +476,7 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 	// Warning the order of data in hash_key/key0/key1 depends on the nVifBlock struct
 	const u32 hash_key = static_cast<u32>(upkType & 0xFF) << 8 | (vifRegs.num & 0xFF);
 
-	u32 key1 = (static_cast<u32>(vifRegs.cycle.wl) << 24) | (static_cast<u32>(vifRegs.cycle.cl) << 16) | (static_cast<u32>(vif.start_aligned & 0xFF) << 8) | (static_cast<u32>(vifRegs.mode) & 0xFF);
+	u32 key1 = (static_cast<u32>(vifRegs.cycle.wl) << 24) | (static_cast<u32>(vifRegs.cycle.cl) << 16) | (static_cast<u32>(start_aligned & 0xFF) << 8) | (static_cast<u32>(vifRegs.mode) & 0xFF);
 	if ((upkType & 0xf) != 9)
 		key1 &= 0xFFFF01FF;
 
@@ -496,7 +495,6 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 	//);
 
 	uptr start_ptr;
-	uint length;
 #if defined(PCSX2_PS4_VM_BOOT)
 	// (AI-assisted) First the small table (ps4/core/VifLookupPS4.h).
 	PS4VifLookup::Entry& recent = PS4VifLookup::s_tables[idx].At(hash_key, key0, key1);
@@ -520,6 +518,19 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 #endif
 	}
 
+	return start_ptr;
+}
+
+_vifT __fi void dVifUnpack(const u8* data, bool isFill)
+{
+
+	nVifStruct&   v       = nVif[idx];
+	vifStruct&    vif     = MTVU_VifX;
+	VIFregisters& vifRegs = MTVU_VifXRegs;
+
+	uint length;
+	const uptr start_ptr = dVifFindCode<idx>(vif.cmd, vif.usn, vif.start_aligned, vifRegs, isFill, length);
+
 	{ // Execute the block
 		const VURegs& VU = vuRegs[idx];
 		constexpr uint vuMemLimit = idx ? 0x4000 : 0x1000;
@@ -535,7 +546,7 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 		else
 		{
 			VIF_LOG("Running Interpreter Block: nVif%x - VU Mem Ptr Overflow; falling back to interpreter. Start = %x End = %x num = %x, wl = %x, cl = %x",
-				v.idx, vif.tag.addr, vif.tag.addr + (block.num * 16), block.num, block.wl, block.cl);
+				v.idx, vif.tag.addr, vif.tag.addr + (vifRegs.num * 16), vifRegs.num, vifRegs.cycle.wl, vifRegs.cycle.cl);
 			_nVifUnpack(idx, data, vifRegs.mode, isFill);
 		}
 	}
@@ -543,3 +554,15 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 
 template void dVifUnpack<0>(const u8* data, bool isFill);
 template void dVifUnpack<1>(const u8* data, bool isFill);
+
+#if defined(PCSX2_PS4_VM_BOOT)
+// (AI-assisted) An unpack for VU1 into a picture of its memory, for the thread that unpacks ahead (ps4/core/UnpackAheadPS4.h).
+// The same translated code as dVifUnpack<1>, which reads and writes nothing of the memory but the quadwords it fills. Only
+// with the lock of PS4UnpackAhead, and only for unpacks that PS4UnpackAhead::Simple lets through (no fill, no wrap).
+void dVifUnpackPicture(u8* to, u32 cmd, u32 usn, u32 start_aligned, const VIFregisters& regs, const u8* data)
+{
+	uint length;
+	const uptr code = dVifFindCode<1>(cmd, usn, start_aligned, regs, false, length);
+	((nVifrecCall)code)((uptr)to, (uptr)data);
+}
+#endif
